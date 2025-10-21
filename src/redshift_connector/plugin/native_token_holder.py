@@ -1,7 +1,4 @@
-import datetime
-import typing
-
-from dateutil.tz import tzutc
+from datetime import datetime, UTC
 
 
 class NativeTokenHolder:
@@ -9,8 +6,8 @@ class NativeTokenHolder:
     Holds Redshift Native authentication credentials.
     """
 
-    def __init__(self: "NativeTokenHolder", access_token: str, expiration: typing.Optional[str]):
-        self.access_token: str = access_token
+    def __init__(self, access_token: str, expiration: datetime | None):
+        self.access_token = access_token
         self.expiration = expiration
         self.refresh: bool = False  # True means newly added, false means from cache
 
@@ -18,6 +15,4 @@ class NativeTokenHolder:
         """
         Returns boolean value indicating if the Redshift native authentication credentials have expired.
         """
-        return self.expiration is None or typing.cast(datetime.datetime, self.expiration) < datetime.datetime.now(
-            tz=tzutc()
-        )
+        return self.expiration is None or (self.expiration < datetime.now(UTC))

@@ -5,7 +5,7 @@ import typing
 from abc import ABC, abstractmethod
 
 if typing.TYPE_CHECKING:
-    import boto3  # type: ignore
+    import boto3
 
 
 _logger: logging.Logger = logging.getLogger(__name__)

@@ -1,7 +1,8 @@
 from enum import IntEnum, EnumMeta
+from typing import Any
 
 class SQLTypeMeta(EnumMeta):
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: Any) -> None:
         if name in self.__dict__:
             raise AttributeError(f"Cannot modify SQL type constant '{name}'")
             # throw error if any constant value defined in SQLType was modified

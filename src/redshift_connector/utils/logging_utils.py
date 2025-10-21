@@ -1,5 +1,3 @@
-import copy
-import socket
 import typing
 
 if typing.TYPE_CHECKING:
@@ -84,9 +82,9 @@ def mask_secure_info_in_props(info: "RedshiftProperty") -> "RedshiftProperty":
     if info is None:
         return info
 
-    temp: RedshiftProperty = RedshiftProperty()
+    temp = RedshiftProperty()
 
-    def is_populated(field: typing.Optional[str]):
+    def is_populated(field: str | None) -> bool:
         return field is not None and field != ""
 
     for parameter, value in info.__dict__.items():

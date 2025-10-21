@@ -2,16 +2,16 @@ import enum
 import typing
 from binascii import hexlify
 from codecs import decode as codecs_decode
+from calendar import timegm
 from collections import defaultdict
-from datetime import date
-from datetime import datetime as Datetime
-from datetime import time
-from datetime import timedelta as Timedelta
-from datetime import timezone as Timezone
+from collections.abc import Buffer, Callable
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
-from json import loads
+import json
 from struct import Struct
+from types import NoneType
+from typing import TypeAlias, overload, Protocol, Any
 
 from redshift_connector.config import (
     EPOCH,
@@ -20,7 +20,6 @@ from redshift_connector.config import (
     FC_BINARY,
     FC_TEXT,
     _client_encoding,
-    timegm,
 )
 from redshift_connector.interval import (
     Interval,
@@ -38,27 +37,46 @@ from redshift_connector.pg_types import (
 from redshift_connector.utils.oids import RedshiftOID
 
 
-def pack_funcs(fmt: str) -> typing.Tuple[typing.Callable, typing.Callable]:
-    struc: Struct = Struct("!" + fmt)
-    return struc.pack, struc.unpack_from
+JsonPrimitive: TypeAlias = NoneType | bool | int | float | str  # type:ignore[valid-type]
+type JsonType = JsonPrimitive | list[JsonType] | dict[str, JsonType]
 
 
-i_pack, i_unpack = pack_funcs("i")
-I_pack, I_unpack = pack_funcs("I")
-h_pack, h_unpack = pack_funcs("h")
-q_pack, q_unpack = pack_funcs("q")
-d_pack, d_unpack = pack_funcs("d")
-f_pack, f_unpack = pack_funcs("f")
-iii_pack, iii_unpack = pack_funcs("iii")
-ii_pack, ii_unpack = pack_funcs("ii")
-qhh_pack, qhh_unpack = pack_funcs("qhh")
-qii_pack, qii_unpack = pack_funcs("qii")
-dii_pack, dii_unpack = pack_funcs("dii")
-ihihih_pack, ihihih_unpack = pack_funcs("ihihih")
-ci_pack, ci_unpack = pack_funcs("ci")
-bh_pack, bh_unpack = pack_funcs("bh")
-cccc_pack, cccc_unpack = pack_funcs("cccc")
-qq_pack, qq_unpack = pack_funcs("qq")
+class _StructPack[*Ts](Protocol):
+    def __call__(self, *v: *Ts) -> bytes: ...
+
+
+class _StructUnpackFrom[*Ts](Protocol):
+    def __call__(self, buffer: Buffer, offset: int = 0) -> tuple[*Ts]: ...
+
+
+class RecvFunc[T](Protocol):
+    def __call__(self, data: bytes, offset: int, length: int) -> T: ...
+
+
+# Use generic class instead of callable to be able to parameterize with types
+class _PackFuncs[*Ts]:
+    @classmethod
+    def make(cls, fmt: str) -> tuple[_StructPack[*Ts], _StructUnpackFrom[*Ts]]:
+        struct = Struct("!" + fmt)
+        return struct.pack, struct.unpack_from  # type: ignore[return-value]
+
+
+i_pack, i_unpack = _PackFuncs[int].make("i")
+I_pack, I_unpack = _PackFuncs[int].make("I")
+h_pack, h_unpack = _PackFuncs[int].make("h")
+q_pack, q_unpack = _PackFuncs[int].make("q")
+d_pack, d_unpack = _PackFuncs[float].make("d")
+f_pack, f_unpack = _PackFuncs[float].make("f")
+iii_pack, iii_unpack = _PackFuncs[int, int, int].make("iii")
+ii_pack, ii_unpack = _PackFuncs[int, int].make("ii")
+qhh_pack, qhh_unpack = _PackFuncs[int, int, int].make("qhh")
+qii_pack, qii_unpack = _PackFuncs[int, int, int].make("qii")
+dii_pack, dii_unpack = _PackFuncs[float, int, int].make("dii")
+ihihih_pack, ihihih_unpack = _PackFuncs[int, int, int, int, int, int].make("ihihih")
+ci_pack, ci_unpack = _PackFuncs[bytes, int].make("ci")
+bh_pack, bh_unpack = _PackFuncs[int, int].make("bh")
+cccc_pack, cccc_unpack = _PackFuncs[bytes, bytes, bytes, bytes].make("cccc")
+qq_pack, qq_unpack = _PackFuncs[int, int].make("qq")
 
 
 def text_recv(data: bytes, offset: int, length: int) -> str:
@@ -75,19 +93,26 @@ def bytea_recv(data: bytearray, offset: int, length: int) -> bytearray:
 
 
 def int8_recv(data: bytes, offset: int, length: int) -> int:
-    return q_unpack(data, offset)[0]
+    (value,) = q_unpack(data, offset)
+    return value
 
 
 def int2_recv(data: bytes, offset: int, length: int) -> int:
-    return h_unpack(data, offset)[0]
+    (value,) = h_unpack(data, offset)
+    return value
 
 
-def vector_in(data: bytes, idx: int, length: int) -> typing.List:
-    return eval("[" + data[idx : idx + length].decode(_client_encoding).replace(" ", ",") + "]")
+def vector_in(data: bytes, offset: int, length: int) -> list[Any]:
+    return eval(  # type: ignore[no-any-return]
+        "["
+        + data[offset : offset + length].decode(_client_encoding).replace(" ", ",")
+        + "]"
+    )
 
 
 def int4_recv(data: bytes, offset: int, length: int) -> int:
-    return i_unpack(data, offset)[0]
+    (value,) = i_unpack(data, offset)
+    return value
 
 
 def int_in(data: bytes, offset: int, length: int) -> int:
@@ -95,19 +120,22 @@ def int_in(data: bytes, offset: int, length: int) -> int:
 
 
 def oid_recv(data: bytes, offset: int, length: int) -> int:
-    return I_unpack(data, offset)[0]
+    (value,) = I_unpack(data, offset)
+    return value
 
 
-def json_in(data: bytes, offset: int, length: int) -> typing.Dict[str, typing.Any]:
-    return loads(str(data[offset : offset + length], _client_encoding))
+def json_in(data: bytes, offset: int, length: int) -> dict[str, JsonType]:
+    return json.loads(data[offset : offset + length].decode(_client_encoding))  # type: ignore[no-any-return]
 
 
 def float4_recv(data: bytes, offset: int, length: int) -> float:
-    return f_unpack(data, offset)[0]
+    (value,) = f_unpack(data, offset)
+    return value
 
 
 def float8_recv(data: bytes, offset: int, length: int) -> float:
-    return d_unpack(data, offset)[0]
+    (value,) = d_unpack(data, offset)
+    return value
 
 
 def varbyte_send(v: bytearray) -> bytes:
@@ -126,33 +154,31 @@ NULL: bytes = i_pack(-1)
 NULL_BYTE: bytes = b"\x00"
 
 
-def null_send(v) -> bytes:
+def null_send(v: object) -> bytes:
     return NULL
 
 
 # data is 64-bit integer representing microseconds since 2000-01-01
-def timestamp_recv_integer(data: bytes, offset: int, length: int) -> typing.Union[Datetime, str, float]:
-    micros: float = q_unpack(data, offset)[0]
+def timestamp_recv_integer(data: bytes, offset: int, length: int) -> datetime:
+    (micros,) = q_unpack(data, offset)
+    d_delta = timedelta(microseconds=micros)
     try:
-        return EPOCH + Timedelta(microseconds=micros)
+        return EPOCH + d_delta
     except OverflowError:
-        epoch_delta: Timedelta = Timedelta(seconds=EPOCH_SECONDS)
-        d_delta: Timedelta = Timedelta(microseconds=micros)
-        if d_delta < epoch_delta:
-            return Datetime.min
-        else:
-            return Datetime.max
+        return (
+            datetime.min if d_delta < timedelta(seconds=EPOCH_SECONDS) else datetime.max
+        )
 
 
-def abstime_recv(data: bytes, offset: int, length: int) -> Datetime:
+def abstime_recv(data: bytes, offset: int, length: int) -> datetime:
     """
-    Converts abstime values represented as integer, representing seconds, to Python datetime.Datetime using UTC.
+    Converts abstime values represented as integer, representing seconds, to Python datetime.datetime using UTC.
     """
     if length != 4:
         raise Exception("Malformed column value of type abstime received")
 
-    time: float = i_unpack(data, offset)[0]
-    time *= 1000000  # Time in micro secs
+    (time,) = i_unpack(data, offset)
+    time *= 1_000_000  # Time in micro secs
     secs: float = time / 1000000
     nanos: int = int(time - secs * 1000000)
     if nanos < 0:
@@ -163,63 +189,52 @@ def abstime_recv(data: bytes, offset: int, length: int) -> Datetime:
 
     millis: float = secs * float(1000)
 
-    total_secs: float = (millis / 1e3) + (nanos / 1e9)
-    server_date: Datetime = Datetime.fromtimestamp(total_secs)
+    total_secs = (millis / 1e3) + (nanos / 1e9)
+    server_date = datetime.fromtimestamp(total_secs)
     # As of Version 3.0, times are no longer read and written using Greenwich Mean Time;
     # the input and output routines default to the local time zone.
     # Ref https://www.postgresql.org/docs/6.3/c0804.htm#abstime
-    return server_date.astimezone(Timezone.utc)
+    return server_date.astimezone(timezone.utc)
 
 
 # data is 64-bit integer representing microseconds since 2000-01-01
-def timestamp_send_integer(v: Datetime) -> bytes:
+def timestamp_send_integer(v: datetime) -> bytes:
     return q_pack(int((timegm(v.timetuple()) - EPOCH_SECONDS) * 1e6) + v.microsecond)
 
 
-def timestamptz_send_integer(v: Datetime) -> bytes:
+def timestamptz_send_integer(v: datetime) -> bytes:
     # timestamps should be sent as UTC.  If they have zone info,
     # convert them.
-    return timestamp_send_integer(v.astimezone(Timezone.utc).replace(tzinfo=None))
+    return timestamp_send_integer(v.astimezone(timezone.utc).replace(tzinfo=None))
 
 
 # return a timezone-aware datetime instance if we're reading from a
 # "timestamp with timezone" type.  The timezone returned will always be
 # UTC, but providing that additional information can permit conversion
 # to local.
-def timestamptz_recv_integer(data: bytes, offset: int, length: int) -> typing.Union[str, Datetime, int]:
-    micros: int = q_unpack(data, offset)[0]
+def timestamptz_recv_integer(data: bytes, offset: int, length: int) -> datetime:
+    (micros,) = q_unpack(data, offset)
+    d_delta = timedelta(microseconds=micros)
     try:
-        return EPOCH_TZ + Timedelta(microseconds=micros)
+        return EPOCH_TZ + d_delta
     except OverflowError:
-        epoch_delta: Timedelta = Timedelta(seconds=EPOCH_SECONDS)
-        d_delta: Timedelta = Timedelta(microseconds=micros)
-        if d_delta < epoch_delta:
-            return Datetime.min
-        else:
-            return Datetime.max
+        return (
+            datetime.min if d_delta < timedelta(seconds=EPOCH_SECONDS) else datetime.max
+        )
 
 
-def interval_send_integer(v: typing.Union[Timedelta, Interval]) -> bytes:
-    microseconds: int = int(v.total_seconds() * 1e6)
-
-    try:
-        months = v.months  # type: ignore
-    except AttributeError:
-        months = 0
-
-    return typing.cast(bytes, qhh_pack(microseconds, 0, months))
+def interval_send_integer(v: timedelta | Interval) -> bytes:
+    microseconds = int(v.total_seconds() * 1e6)
+    months = v.months if isinstance(v, Interval) else 0
+    return qhh_pack(microseconds, 0, months)
 
 
 def intervaly2m_send_integer(v: IntervalYearToMonth) -> bytes:
-    months = v.months  # type: ignore
-
-    return typing.cast(bytes, i_pack(months))
+    return i_pack(v.months)
 
 
 def intervald2s_send_integer(v: IntervalDayToSecond) -> bytes:
-    microseconds = v.microseconds  # type: ignore
-
-    return typing.cast(bytes, q_pack(microseconds))
+    return q_pack(v.microseconds)
 
 
 glbls: typing.Dict[str, type] = {"Decimal": Decimal}
@@ -243,25 +258,24 @@ trans_tab = dict(zip(map(ord, "{}"), "[]"))
 
 
 def numeric_in_binary(data: bytes, offset: int, length: int, scale: int) -> Decimal:
-    raw_value: int
-
-    if length == 8 or length == 16:
-        raw_value = int.from_bytes(data[offset : offset + length], byteorder="big", signed=True)
-    else:
+    if length not in (8, 16):
         raise Exception("Malformed column value of type numeric received")
+
+    raw_value = int.from_bytes(
+        data[offset : offset + length], byteorder="big", signed=True
+    )
 
     return Decimal(raw_value).scaleb(-1 * scale)
 
 
 def numeric_to_float_binary(data: bytes, offset: int, length: int, scale: int) -> float:
-    raw_value: int
-
-    if length == 8 or length == 16:
-        raw_value = int.from_bytes(data[offset : offset + length], byteorder="big", signed=True)
-    else:
+    if length not in (8, 16):
         raise Exception("Malformed column value of type numeric received")
 
-    return raw_value * 10 ** (-1 * scale)
+    raw_value = int.from_bytes(
+        data[offset : offset + length], byteorder="big", signed=True
+    )
+    return float(raw_value * 10 ** (-1 * scale))
 
 
 def numeric_in(data: bytes, offset: int, length: int) -> Decimal:
@@ -276,27 +290,33 @@ def numeric_to_float_in(data: bytes, offset: int, length: int) -> float:
 #     return UUID(bytes=data[offset:offset+length])
 
 
-def interval_recv_integer(data: bytes, offset: int, length: int) -> typing.Union[Timedelta, Interval]:
-    microseconds, days, months = typing.cast(typing.Tuple[int, ...], qhh_unpack(data, offset))
+def interval_recv_integer(
+    data: bytes, offset: int, length: int
+) -> timedelta | Interval:
+    microseconds, days, months = qhh_unpack(data, offset)
     seconds, micros = divmod(microseconds, 1e6)
     if months != 0:
         return Interval(microseconds, days, months)
     else:
-        return Timedelta(days, seconds, micros)
+        return timedelta(days, seconds, micros)
 
 
-def intervaly2m_recv_integer(data: bytes, offset: int, length: int) -> IntervalYearToMonth:
-    (months,) = typing.cast(typing.Tuple[int], i_unpack(data, offset))
+def intervaly2m_recv_integer(
+    data: bytes, offset: int, length: int
+) -> IntervalYearToMonth:
+    (months,) = i_unpack(data, offset)
     return IntervalYearToMonth(months)
 
 
-def intervald2s_recv_integer(data: bytes, offset: int, length: int) -> IntervalDayToSecond:
-    (microseconds,) = typing.cast(typing.Tuple[int], q_unpack(data, offset))
+def intervald2s_recv_integer(
+    data: bytes, offset: int, length: int
+) -> IntervalDayToSecond:
+    (microseconds,) = q_unpack(data, offset)
     return IntervalDayToSecond(microseconds)
 
 
 def timetz_recv_binary(data: bytes, offset: int, length: int) -> time:
-    return time_recv_binary(data, offset, length).replace(tzinfo=Timezone.utc)
+    return time_recv_binary(data, offset, length).replace(tzinfo=timezone.utc)
 
 
 # data is 64-bit integer representing microseconds
@@ -309,13 +329,20 @@ def time_recv_binary(data: bytes, offset: int, length: int) -> time:
         millis -= time_offset
 
     q, r = divmod(millis, 1000)
-    micros: float = r * 1000  # maximum of six digits of precision for fractional seconds.
+    micros: float = (
+        r * 1000
+    )  # maximum of six digits of precision for fractional seconds.
     q, r = divmod(q, 60)
     seconds: float = r
     q, r = divmod(q, 60)
     minutes: float = r
     hours: float = q
-    return time(hour=int(hours), minute=int(minutes), second=int(seconds), microsecond=int(micros))
+    return time(
+        hour=int(hours),
+        minute=int(minutes),
+        second=int(seconds),
+        microsecond=int(micros),
+    )
 
 
 def time_in(data: bytes, offset: int, length: int) -> time:
@@ -337,12 +364,14 @@ def timetz_in(data: bytes, offset: int, length: int) -> time:
         if data[idx_tz : idx_tz + 1] == b".":
             end_microseconds: int = length + offset
             for idx in range(idx_tz + 1, len(data)):
-                if data[idx] == 43 or data[idx] == 45:  # +/- char indicates start of tz offset
+                if (
+                    data[idx] == 43 or data[idx] == 45
+                ):  # +/- char indicates start of tz offset
                     end_microseconds = idx
                     break
 
             microsec += int(data[idx_tz + 1 : end_microseconds])
-    return time(hour, minute, int(sec), microsec, tzinfo=Timezone.utc)
+    return time(hour, minute, int(sec), microsec, tzinfo=timezone.utc)
 
 
 def date_recv_binary(data: bytes, offset: int, length: int) -> date:
@@ -361,9 +390,9 @@ def date_recv_binary(data: bytes, offset: int, length: int) -> date:
     microseconds: float = seconds * 1e6
 
     try:
-        return (EPOCH + Timedelta(microseconds=microseconds)).date()
+        return (EPOCH + timedelta(microseconds=microseconds)).date()
     except OverflowError:
-        if Timedelta(microseconds=microseconds) < Timedelta(seconds=EPOCH_SECONDS):
+        if timedelta(microseconds=microseconds) < timedelta(seconds=EPOCH_SECONDS):
             return date.min
         else:
             return date.max
@@ -392,30 +421,48 @@ class ArrayState(Enum):
 
 
 # parses an array received in text format. currently all elements are returned as strings.
+@overload
+def _parse_array[T](
+    adapter: Callable[[str], T], data: bytes, offset: int, length: int
+) -> list[T]: ...
 
 
-def _parse_array(adapter: typing.Optional[typing.Callable], data: bytes, offset: int, length: int) -> typing.List:
+@overload
+def _parse_array[T](
+    adapter: None, data: bytes, offset: int, length: int
+) -> list[str]: ...
+
+
+def _parse_array[T](
+    adapter: Callable[[str], T] | None, data: bytes, offset: int, length: int
+) -> list[T] | list[str]:
     state: ArrayState = ArrayState.Out
-    stack: typing.List = [[]]
-    val: typing.List[str] = []
+    stack: list[list[T | str | None]] = [[]]
+    val: list[str] = []
     str_data: str = text_recv(data, offset, length)
+
+    # TODO: Finish fixing/changing this implementation
 
     for c in str_data:
         if state == ArrayState.InValue:
-            if c in ("}", ","):
-                value: typing.Optional[str] = "".join(val)
-                if value == "NULL":
-                    value = None
-                elif adapter is not None:
-                    value = adapter(value)
-                stack[-1].append(value)
-                state = ArrayState.Out
-            else:
+            if c not in ("}", ","):
                 val.append(c)
+                continue
+
+            match "".join(val):
+                case "NULL":
+                    value = None
+                case x if adapter is not None:
+                    value = adapter(x)
+                case value:
+                    pass
+
+            stack[-1].append(value)
+            state = ArrayState.Out
 
         if state == ArrayState.Out:
             if c == "{":
-                a: typing.List = []
+                a: list[T | str | None] = []
                 stack[-1].append(a)
                 stack.append(a)
             elif c == "}":
@@ -447,34 +494,34 @@ def _parse_array(adapter: typing.Optional[typing.Callable], data: bytes, offset:
     return stack[0][0]
 
 
-def _array_in(adapter: typing.Optional[typing.Callable] = None):
-    def f(data: bytes, offset: int, length: int):
+def _array_in(adapter: Callable[[str], Any] | None = None) -> RecvFunc[list[Any]]:
+    def f(data: bytes, offset: int, length: int) -> list[Any]:
         return _parse_array(adapter, data, offset, length)
 
     return f
 
 
-array_recv_text: typing.Callable = _array_in()
-int_array_recv: typing.Callable = _array_in(lambda data: int(data))
-float_array_recv: typing.Callable = _array_in(lambda data: float(data))
+array_recv_text = _array_in()
+int_array_recv = _array_in(lambda data: int(data))
+float_array_recv = _array_in(lambda data: float(data))
 
 
-def array_recv_binary(data: bytes, idx: int, length: int) -> typing.List:
+def array_recv_binary(data: bytes, idx: int, length: int) -> list[Any]:
     final_idx: int = idx + length
     dim, hasnull, typeoid = iii_unpack(data, idx)
     idx += 12
 
     # get type conversion method for typeoid
-    conversion: typing.Callable = redshift_types[typeoid][1]
+    conversion = redshift_types[typeoid][1]
 
     # Read dimension info
-    dim_lengths: typing.List = []
+    dim_lengths = []
     for i in range(dim):
         dim_lengths.append(ii_unpack(data, idx)[0])
         idx += 8
 
     # Read all array values
-    values: typing.List = []
+    values: list[Any] = []
     while idx < final_idx:
         (element_len,) = i_unpack(data, idx)
         idx += 4
@@ -585,7 +632,7 @@ def varbytehex_recv(data: bytes, idx: int, length: int) -> str:
 #         return typing.cast(typing.Union[IPv4Address, IPv6Address], ip_address(inet_str))
 
 
-redshift_types: typing.DefaultDict[int, typing.Tuple[int, typing.Callable]] = defaultdict(
+redshift_types: dict[int, tuple[int, RecvFunc[Any]]] = defaultdict(
     lambda: (FC_TEXT, text_recv),
     {
         RedshiftOID.ABSTIME: (FC_BINARY, abstime_recv),  # abstime
@@ -626,7 +673,10 @@ redshift_types: typing.DefaultDict[int, typing.Tuple[int, typing.Callable]] = de
         RedshiftOID.DATE: (FC_BINARY, date_recv_binary),  # date
         RedshiftOID.TIME: (FC_BINARY, time_recv_binary),  # time
         RedshiftOID.TIMESTAMP: (FC_BINARY, timestamp_recv_integer),  # timestamp
-        RedshiftOID.TIMESTAMPTZ: (FC_BINARY, timestamptz_recv_integer),  # timestamptz
+        RedshiftOID.TIMESTAMPTZ: (
+            FC_BINARY,
+            timestamptz_recv_integer,
+        ),  # timestamptz
         RedshiftOID.TIMETZ: (FC_BINARY, timetz_recv_binary),  # timetz
         RedshiftOID.INTERVAL: (FC_BINARY, interval_recv_integer),
         RedshiftOID.INTERVALY2M: (FC_BINARY, intervaly2m_recv_integer),
@@ -646,7 +696,9 @@ redshift_types: typing.DefaultDict[int, typing.Tuple[int, typing.Callable]] = de
 )
 
 
-def text_out(v: typing.Union[PGText, PGVarchar, PGJson, PGJsonb, PGTsvector, str]) -> bytes:
+def text_out(
+    v: typing.Union[PGText, PGVarchar, PGJson, PGJsonb, PGTsvector, str],
+) -> bytes:
     return v.encode(_client_encoding)
 
 
@@ -662,7 +714,7 @@ def date_out(v: date) -> bytes:
     return v.isoformat().encode(_client_encoding)
 
 
-def unknown_out(v) -> bytes:
+def unknown_out(v: object) -> bytes:
     return str(v).encode(_client_encoding)
 
 
@@ -674,7 +726,7 @@ def numeric_out(d: Decimal) -> bytes:
 #     return str(v).encode(_client_encoding)
 
 
-py_types: typing.Dict[typing.Union[type, int], typing.Tuple[int, int, typing.Callable]] = {
+py_types: dict[type | int, tuple[int, int, Callable[..., bytes]]] = {
     type(None): (-1, FC_BINARY, null_send),  # null
     bool: (RedshiftOID.BOOLEAN, FC_BINARY, bool_send),
     # bytearray: (17, FC_BINARY, bytea_send),  # bytea
@@ -686,13 +738,21 @@ py_types: typing.Dict[typing.Union[type, int], typing.Tuple[int, int, typing.Cal
     PGEnum: (RedshiftOID.UNKNOWN, FC_TEXT, enum_out),
     date: (RedshiftOID.DATE, FC_TEXT, date_out),  # date
     time: (RedshiftOID.TIME, FC_TEXT, time_out),  # time
-    RedshiftOID.TIMESTAMP: (RedshiftOID.TIMESTAMP, FC_BINARY, timestamp_send_integer),  # timestamp
+    RedshiftOID.TIMESTAMP: (
+        RedshiftOID.TIMESTAMP,
+        FC_BINARY,
+        timestamp_send_integer,
+    ),  # timestamp
     # timestamp w/ tz
     PGVarchar: (RedshiftOID.STRING, FC_TEXT, text_out),  # varchar
-    RedshiftOID.TIMESTAMPTZ: (RedshiftOID.TIMESTAMPTZ, FC_BINARY, timestamptz_send_integer),
+    RedshiftOID.TIMESTAMPTZ: (
+        RedshiftOID.TIMESTAMPTZ,
+        FC_BINARY,
+        timestamptz_send_integer,
+    ),
     PGJson: (RedshiftOID.JSON, FC_TEXT, text_out),
     # PGJsonb: (3802, FC_TEXT, text_out),
-    Timedelta: (RedshiftOID.INTERVAL, FC_BINARY, interval_send_integer),  # interval
+    timedelta: (RedshiftOID.INTERVAL, FC_BINARY, interval_send_integer),  # interval
     Interval: (RedshiftOID.INTERVAL, FC_BINARY, interval_send_integer),
     IntervalYearToMonth: (RedshiftOID.INTERVALY2M, FC_BINARY, intervaly2m_send_integer),
     IntervalDayToSecond: (RedshiftOID.INTERVALD2S, FC_BINARY, intervald2s_send_integer),

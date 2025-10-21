@@ -3,7 +3,6 @@ import enum
 import logging
 import typing
 
-from dateutil.tz import tzutc
 from packaging.version import Version
 
 from redshift_connector.auth.aws_credentials_provider import AWSCredentialsProvider
@@ -21,7 +20,7 @@ from redshift_connector.plugin.i_plugin import IPlugin
 from redshift_connector.plugin.saml_credentials_provider import SamlCredentialsProvider
 from redshift_connector.redshift_property import RedshiftProperty
 
-_logger: logging.Logger = logging.getLogger(__name__)
+_logger = logging.getLogger(__name__)
 
 
 class IamHelper(IdpAuthHelper):
@@ -429,7 +428,7 @@ class IamHelper(IdpAuthHelper):
                 cred["Expiration"] if cred is not None else "N/A",
             )
 
-        if cred is None or typing.cast(datetime.datetime, cred["Expiration"]) < datetime.datetime.now(tz=tzutc()):
+        if cred is None or typing.cast(datetime.datetime, cred["Expiration"]) < datetime.datetime.now(datetime.timezone.utc):
             # retries will occur by default ref:
             # https://boto3.amazonaws.com/v1/documentation/api/latest/guide/retries.html#legacy-retry-mode
             _logger.debug("Credentials expired or not found...requesting from boto")

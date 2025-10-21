@@ -27,8 +27,8 @@ if TYPE_CHECKING:
     from redshift_connector.core import Connection
 
     try:
-        import numpy  # type: ignore
-        import pandas  # type: ignore
+        import numpy
+        import pandas
     except:
         pass
 
