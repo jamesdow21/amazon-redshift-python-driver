@@ -1,5 +1,3 @@
-# from utils import pack_funcs
-import typing
 from calendar import timegm
 from datetime import datetime as Datetime
 from datetime import timezone as Timezone
@@ -16,7 +14,7 @@ class ClientProtocolVersion(IntEnum):
     BINARY = 2
 
     @classmethod
-    def list(cls) -> typing.List[int]:
+    def list(cls) -> list[int]:
         return list(map(lambda p: p.value, cls))  # type: ignore
 
     @classmethod
@@ -39,7 +37,7 @@ class DbApiParamstyle(Enum):
     PYFORMAT = "pyformat"
 
     @classmethod
-    def list(cls) -> typing.List[int]:
+    def list(cls) -> list[int]:
         return list(map(lambda p: p.value, cls))  # type: ignore
 
 
@@ -56,7 +54,7 @@ INFINITY_MICROSECONDS: int = 2**63 - 1
 MINUS_INFINITY_MICROSECONDS: int = -1 * INFINITY_MICROSECONDS - 1
 
 # pg element oid -> pg array typeoid
-pg_array_types: typing.Dict[int, int] = {
+pg_array_types: dict[int, int] = {
     16: 1000,
     # 25: 1009,    # TEXT[]
     701: 1022,
@@ -71,7 +69,7 @@ pg_array_types: typing.Dict[int, int] = {
 #
 # Commented out encodings don't require a name change between Amazon Redshift and
 # Python.  If the py side is None, then the encoding isn't supported.
-pg_to_py_encodings: typing.Dict[str, typing.Optional[str]] = {
+pg_to_py_encodings: dict[str, str | None] = {
     # Not supported:
     "mule_internal": None,
     "euc_tw": None,
@@ -117,7 +115,7 @@ pg_to_py_encodings: typing.Dict[str, typing.Optional[str]] = {
     "unicode": "utf-8",  # Needed for Amazon Redshift
 }
 
-table_type_clauses: typing.Dict[str, typing.Optional[typing.Dict[str, str]]] = {
+table_type_clauses: dict[str, dict[str, str] | None] = {
     "TABLE": {
         "SCHEMAS": "c.relkind = 'r' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
         "NOSCHEMAS": "c.relkind = 'r' AND c.relname !~ '^pg_'",

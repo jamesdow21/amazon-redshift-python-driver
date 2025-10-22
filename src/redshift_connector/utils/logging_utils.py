@@ -1,8 +1,6 @@
-import copy
-import socket
-import typing
+from typing import TYPE_CHECKING
 
-if typing.TYPE_CHECKING:
+if TYPE_CHECKING:
     from redshift_connector import RedshiftProperty
 
 
@@ -13,7 +11,7 @@ def make_divider_block() -> str:
 def mask_secure_info_in_props(info: "RedshiftProperty") -> "RedshiftProperty":
     from redshift_connector import RedshiftProperty
 
-    logging_allow_list: typing.Tuple[str, ...] = (
+    logging_allow_list: tuple[str, ...] = (
         # "access_key_id",
         "allow_db_user_override",
         "app_id",
@@ -84,15 +82,12 @@ def mask_secure_info_in_props(info: "RedshiftProperty") -> "RedshiftProperty":
     if info is None:
         return info
 
-    temp: RedshiftProperty = RedshiftProperty()
-
-    def is_populated(field: typing.Optional[str]):
-        return field is not None and field != ""
+    temp = RedshiftProperty()
 
     for parameter, value in info.__dict__.items():
         if parameter in logging_allow_list:
             temp.put(parameter, value)
-        elif is_populated(value):
+        elif value:
             try:
                 temp.put(parameter, "***")
             except AttributeError:

@@ -1,16 +1,17 @@
+from enum import Enum
 from json import dumps
 
 
 class PGType:
-    def __init__(self: "PGType", value) -> None:
-        self.value: str = value
+    def __init__(self, value: str) -> None:
+        self.value = value
 
     def encode(self, encoding) -> bytes:
         return str(self.value).encode(encoding)
 
 
 class PGEnum(PGType):
-    def __init__(self: "PGEnum", value) -> None:
+    def __init__(self, value: str | Enum) -> None:
         if isinstance(value, str):
             self.value = value
         else:
@@ -18,12 +19,12 @@ class PGEnum(PGType):
 
 
 class PGJson(PGType):
-    def encode(self: "PGJson", encoding: str) -> bytes:
+    def encode(self, encoding: str) -> bytes:
         return dumps(self.value).encode(encoding)
 
 
 class PGJsonb(PGType):
-    def encode(self: "PGJsonb", encoding: str) -> bytes:
+    def encode(self, encoding: str) -> bytes:
         return dumps(self.value).encode(encoding)
 
 

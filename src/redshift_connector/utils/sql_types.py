@@ -1,5 +1,6 @@
 from enum import IntEnum, EnumMeta
 
+
 class SQLTypeMeta(EnumMeta):
     def __setattr__(self, name, value):
         if name in self.__dict__:
@@ -7,6 +8,7 @@ class SQLTypeMeta(EnumMeta):
             # throw error if any constant value defined in SQLType was modified
             # e.g. "Cannot modify SQL type constant 'SQL_VARCHAR'"
         super().__setattr__(name, value)
+
 
 class SQLType(IntEnum, metaclass=SQLTypeMeta):
     SQL_VARCHAR = 12

@@ -1,9 +1,11 @@
-import typing
+from collections.abc import Iterator
 
 from redshift_connector.error import ArrayDimensionsNotConsistentError
 
+type Array[T] = "list[T] | list[Array[T]]"
 
-def walk_array(arr: typing.List) -> typing.Generator:
+
+def walk_array[T](arr: Array[T]) -> Iterator[T]:
     for i, v in enumerate(arr):
         if isinstance(v, list):
             for a, i2, v2 in walk_array(v):
@@ -12,14 +14,14 @@ def walk_array(arr: typing.List) -> typing.Generator:
             yield arr, i, v
 
 
-def array_find_first_element(arr: typing.List) -> typing.Any:
+def array_find_first_element[T](arr: Array[T]) -> T | None:
     for v in array_flatten(arr):
         if v is not None:
             return v
     return None
 
 
-def array_flatten(arr: typing.List) -> typing.Generator:
+def array_flatten[T](arr: Array[T]) -> Iterator[T]:
     for v in arr:
         if isinstance(v, list):
             for v2 in array_flatten(v):
@@ -28,7 +30,7 @@ def array_flatten(arr: typing.List) -> typing.Generator:
             yield v
 
 
-def array_check_dimensions(arr: typing.List) -> typing.List:
+def array_check_dimensions[T](arr: Array[T]) -> list[int]:
     if len(arr) > 0:
         v0 = arr[0]
         if isinstance(v0, list):
@@ -37,7 +39,9 @@ def array_check_dimensions(arr: typing.List) -> typing.List:
             for v in arr:
                 inner_lengths = array_check_dimensions(v)
                 if len(v) != req_len or inner_lengths != req_inner_lengths:
-                    raise ArrayDimensionsNotConsistentError("array dimensions not consistent")
+                    raise ArrayDimensionsNotConsistentError(
+                        "array dimensions not consistent"
+                    )
             retval = [req_len]
             retval.extend(req_inner_lengths)
             return retval
@@ -45,18 +49,20 @@ def array_check_dimensions(arr: typing.List) -> typing.List:
             # make sure nothing else at this level is a list
             for v in arr:
                 if isinstance(v, list):
-                    raise ArrayDimensionsNotConsistentError("array dimensions not consistent")
+                    raise ArrayDimensionsNotConsistentError(
+                        "array dimensions not consistent"
+                    )
     return []
 
 
-def array_has_null(arr: typing.List) -> bool:
+def array_has_null[T](arr: Array[T]) -> bool:
     for v in array_flatten(arr):
         if v is None:
             return True
     return False
 
 
-def array_dim_lengths(arr: typing.List) -> typing.List:
+def array_dim_lengths[T](arr: Array[T]) -> list[int]:
     len_arr = len(arr)
     retval = [len_arr]
     if len_arr > 0:

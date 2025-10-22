@@ -1,9 +1,9 @@
-import typing
 from hashlib import new as hashlib_new
+from typing import TYPE_CHECKING
 
 from redshift_connector import InterfaceError
 
-if typing.TYPE_CHECKING:
+if TYPE_CHECKING:
     from hashlib import _Hash
 
 
@@ -13,7 +13,13 @@ class ExtensibleDigest:
     """
 
     @staticmethod
-    def encode(client_nonce: bytes, password: bytes, salt: bytes, algo_name: str, server_nonce: bytes) -> bytes:
+    def encode(
+        client_nonce: bytes,
+        password: bytes,
+        salt: bytes,
+        algo_name: str,
+        server_nonce: bytes,
+    ) -> bytes:
         """
         Encodes user/password/salt information in the following way: SHA2(SHA2(password + user) + salt).
         :param client_nonce: The client nonce
@@ -32,7 +38,11 @@ class ExtensibleDigest:
         try:
             hl1: "_Hash" = hashlib_new(name=algo_name)
         except ImportError:
-            raise InterfaceError("Unable to encode password with extensible hashing: {}".format(algo_name))
+            raise InterfaceError(
+                "Unable to encode password with extensible hashing: {}".format(
+                    algo_name
+                )
+            )
         hl1.update(password)
         hl1.update(salt)
         pass_digest1: bytes = hl1.digest()  # SHA2(user + password)

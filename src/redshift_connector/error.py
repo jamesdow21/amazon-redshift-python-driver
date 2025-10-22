@@ -142,7 +142,7 @@ class ArrayDimensionsNotConsistentError(ProgrammingError):
     pass
 
 
-MISSING_MODULE_ERROR_MSG: str = (
+MISSING_MODULE_ERROR_MSG = (
     "redshift_connector requires {module} support for this functionality. "
     "Please install redshift_connector[full] for {module} support"
 )

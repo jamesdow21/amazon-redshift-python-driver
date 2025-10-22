@@ -1,10 +1,6 @@
 import logging
 
-from redshift_connector.config import (
-    DEFAULT_PROTOCOL_VERSION,
-    ClientProtocolVersion,
-    DbApiParamstyle,
-)
+from redshift_connector.config import ClientProtocolVersion
 from redshift_connector.core import BINARY, Connection, Cursor
 from redshift_connector.error import (
     ArrayContentNotHomogenousError,
@@ -45,13 +41,13 @@ from redshift_connector.utils import (
     mask_secure_info_in_props,
 )
 from redshift_connector.utils.oids import RedshiftOID
+from redshift_connector.version import __version__
 
 globals().update(RedshiftOID.__members__)
 
-from .version import __version__
 
-logging.getLogger(__name__).addHandler(logging.NullHandler())
 _logger = logging.getLogger(__name__)
+_logger.addHandler(logging.NullHandler())
 
 
 # Copyright (c) 2007-2009, Mathieu Fenniak
@@ -84,6 +80,7 @@ _logger = logging.getLogger(__name__)
 
 __author__ = "Mathieu Fenniak"
 
+
 def validate_keepalive_values(idle, interval, count):
     if idle is not None:
         if idle <= 0:
@@ -96,6 +93,7 @@ def validate_keepalive_values(idle, interval, count):
     if count is not None:
         if count <= 0:
             raise ValueError("tcp_keepalive_count must be positive")
+
 
 def connect(
     user: str | None = None,
@@ -136,121 +134,68 @@ def connect(
 
     Parameters
     ----------
-    user : Optional[str]
+    user : str | None
         The username to use for authentication with the Amazon Redshift cluster.
-    password : Optional[str]
-        The password to use for authentication with the Amazon Redshift cluster.
-    database : Optional[str]
+    database : str | None
         The name of the database instance to connect to.
-    host : Optional[str]
-        The hostname of the Amazon Redshift cluster.
-    port : Optional[int]
+    password : str | None
+        The password to use for authentication with the Amazon Redshift cluster.
+    port : int | None
         The port number of the Amazon Redshift cluster. Default value is 5439.
+    host : str | None
+        The hostname of the Amazon Redshift cluster.
     source_address : str | None
-    unix_sock : Optional[str]
-    ssl : Optional[bool]
+    unix_sock : str | None
+    ssl : bool | None
         Is SSL enabled. Default value is ``True``. SSL must be enabled when authenticating using IAM.
-    sslmode : Optional[str]
+    sslmode : str | None
         The security of the connection to the Amazon Redshift cluster. 'verify-ca' and 'verify-full' are supported.
-    timeout : Optional[int]
+    timeout : int | None
         The number of seconds before the connection to the server will timeout. By default there is no timeout.
-    max_prepared_statements : Optional[int]
-    tcp_keepalive : Optional[bool]
+    max_prepared_statements : int | None
+    tcp_keepalive : bool | None
         A boolean specifying whether the driver uses TCP keepalives to prevent connections from timing out. Defaults to ``True``.
-    tcp_keepalive_idle : Optional[int]
+    tcp_keepalive_idle : int | None
         Time (in seconds) before sending keepalive probes. Defaults to None (system default).
-    tcp_keepalive_interval : Optional[int]
+    tcp_keepalive_interval : int | None
         Time (in seconds) between keepalive probes. Defaults to None (system default).
-    tcp_keepalive_count : Optional[int]
+    tcp_keepalive_count : int | None
         Number of failed probes before connection is considered dead. Defaults to None (system default).
-    application_name : Optional[str]
+    application_name : str | None
         Sets the application name. The default value is None.
-    replication : Optional[str]
+    replication : str | None
         Used to run in `streaming replication mode <https://www.postgresql.org/docs/12/protocol-replication.html>`_.
-    idp_host : Optional[str]
+    idp_host : str | None
         The hostname of the IdP.
-    db_user : Optional[str]
+    db_user : str | None
         The user ID to use with Amazon Redshift
-    app_id : Optional[str]
-    app_name : Optional[str]
-        The name of the identity provider (IdP) application used for authentication.
-    preferred_role : Optional[str]
+    preferred_role : str | None
         The IAM role preferred for the current connection.
-    principal_arn : Optional[str]
-        The ARN of the IAM entity (user or role) for which you are generating a policy.
-    credentials_provider : Optional[str]
-        The class name of the IdP that will be used for authenticating with the Amazon Redshift cluster.
-    region : Optional[str]
+    region : str | None
         The AWS region where the Amazon Redshift cluster is located.
-    cluster_identifier : Optional[str]
+    cluster_identifier : str | None
         The cluster identifier of the Amazon Redshift cluster.
-    iam : Optional[bool]
-        If IAM authentication is enabled. Default value is False. IAM must be True when authenticating using an IdP.
-    client_id : Optional[str]
-        The client id from Azure IdP.
-    idp_tenant : Optional[str]
-        The IdP tenant.
-    client_secret : Optional[str]
-        The client secret from Azure IdP.
-    partner_sp_id : Optional[str]
-        The Partner SP Id used for authentication with Ping.
-    idp_response_timeout : Optional[int]
-        The timeout for retrieving SAML assertion from IdP. Default value is `120`.
-    listen_port : Optional[int]
-        The listen port the IdP will send the SAML assertion to. Default value is `7890`.
-    login_url : Optional[str]
-        The SSO url for the IdP.
-    auto_create : Optional[bool]
+    auto_create : bool | None
         Indicates whether the user should be created if they do not exist. Default value is `False`.
-    db_groups : Optional[List[str]]
+    db_groups : List[str] | None
         A list of existing database group names that the `db_user` joins for the current session.
-    force_lowercase : Optional[bool]
-    allow_db_user_override : Optional[bool]
+    force_lowercase : bool | None
+    allow_db_user_override : bool | None
         Specifies if the driver uses the `db_user` value from the SAML assertion. TDefault value is `False`.
-    client_protocol_version : Optional[int]
+    client_protocol_version : int | None
          The requested server protocol version. The default value is 2 representing `BINARY`. If the requested server protocol cannot be satisfied a warning will be displayed to the user and the driver will default to the highest supported protocol. See `ClientProtocolVersion` for more details.
-    database_metadata_current_db_only : Optional[bool]
+    database_metadata_current_db_only : bool | None
         Is `datashare <https://docs.aws.amazon.com/redshift/latest/dg/datashare-overview.html>`_ disabled. Default value is True, implying datasharing will not be used.
-    ssl_insecure : Optional[bool]
-        Specifies whether to disable the verification of the IdP host's server SSL certificate. Default value is False. ssl_insecure=True indicates that verification of the IdP host's server SSL certificate will be disabled. It is NOT recommended to disable the verification of an IdP host's server SSL certificate in a production environment.
-    web_identity_token: Optional[str]
-        A web identity token used for authentication with JWT.
-    role_session_name: Optional[str]
-        An identifier for the assumed role session used for authentication with JWT.
-    role_arn: Optional[str]
-        The role ARN used for authentication with JWT. This parameter is required when using a JWTCredentialsProvider.
-    iam_disable_cache: Optional[bool]
-        This option specifies whether the IAM credentials are cached. By default caching is enabled.
-    auth_profile: Optional[str]
-        The name of an Amazon Redshift Authentication profile having connection properties as JSON. See :class:RedshiftProperty to learn how connection properties should be named.
-    endpoint_url: Optional[str]
+    endpoint_url: str | None
         The Amazon Redshift endpoint url. This option is only used by AWS internal teams.
-    provider_name: Optional[str]
-        The name of the Redshift Native Auth Provider.
-    scope: Optional[str]
-        Scope for BrowserAzureOauth2CredentialsProvider authentication.
-    numeric_to_float: Optional[str]
+    numeric_to_float: str | None
         Specifies if NUMERIC datatype values will be converted from ``decimal.Decimal`` to ``float``. By default NUMERIC values are received as ``decimal.Decimal``.
-    is_serverless: Optional[bool]
+    is_serverless: bool | None
         Redshift end-point is serverless or provisional. Default value false.
-    serverless_acct_id: Optional[str]
+    serverless_acct_id: str | None
         The account ID of the serverless. Default value None
-    serverless_work_group: Optional[str]
+    serverless_work_group: str | None
         The name of work group for serverless end point. Default value None.
-    group_federation: Optional[bool]
-        Use the IDP Groups in the Redshift. Default value False.
-    identity_namespace: Optional[str]
-        The identity namespace to be used with IdC auth plugin. Default value is None.
-    idc_client_display_name: Optional[str]
-        The client display name to be used in user consent in IdC browser auth. Default value is `Amazon Redshift Python connector`.
-    idc_region: Optional[str]
-        The AWS region where IdC instance is located. Default value is None.
-    issuer_url: Optional[str]
-        The issuer url for the AWS IdC access portal. Default value is None.
-    token: Optional[str]
-        The access token to be used with IdC basic credentials provider plugin. Default value is None.
-    token_type: Optional[str]
-        The token type to be used for authentication using IdP token auth plugin. Default value is None.
     Returns
     -------
     A Connection object associated with the specified Amazon Redshift cluster: :class:`Connection`
@@ -288,13 +233,12 @@ def connect(
     info.put("timeout", timeout)
     info.put("unix_sock", unix_sock)
     info.put("user_name", user)
-    
+
     _logger.debug(make_divider_block())
     _logger.debug("User provided connection arguments")
     _logger.debug(make_divider_block())
     _logger.debug(mask_secure_info_in_props(info).__str__())
     _logger.debug(make_divider_block())
-
 
     if info.client_protocol_version not in ClientProtocolVersion.list():
         raise InterfaceError(
@@ -308,13 +252,15 @@ def connect(
             validate_keepalive_values(
                 info.tcp_keepalive_idle,
                 info.tcp_keepalive_interval,
-                info.tcp_keepalive_count
+                info.tcp_keepalive_count,
             )
         except ValueError as e:
             raise InterfaceError(str(e))
 
     _logger.debug(make_divider_block())
-    _logger.debug("Connection arguments following validation and IAM auth (if applicable)")
+    _logger.debug(
+        "Connection arguments following validation and IAM auth (if applicable)"
+    )
     _logger.debug(make_divider_block())
     _logger.debug(mask_secure_info_in_props(info))
     _logger.debug(make_divider_block())
@@ -397,5 +343,6 @@ __all__ = [
     "PGTsvector",
     "PGText",
     "PGVarchar",
+    "DriverInfo",
     "__version__",
 ] + redshift_oids

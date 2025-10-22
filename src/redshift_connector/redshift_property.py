@@ -1,11 +1,12 @@
 import logging
-import typing
-from typing import Any
+from typing import Any, cast
 
 from redshift_connector.config import DEFAULT_PROTOCOL_VERSION
 
 SERVERLESS_HOST_PATTERN = r"(.+)\.(.+).redshift-serverless(-dev)?\.amazonaws\.com(.)*"
-SERVERLESS_WITH_WORKGROUP_HOST_PATTERN = r"(.+)\.(.+)\.(.+).redshift-serverless(-dev)?\.amazonaws\.com(.)*"
+SERVERLESS_WITH_WORKGROUP_HOST_PATTERN = (
+    r"(.+)\.(.+)\.(.+).redshift-serverless(-dev)?\.amazonaws\.com(.)*"
+)
 IAM_URL_PATTERN = r"^(https)://[-a-zA-Z0-9+&@#/%?=~_!:,.']*[-a-zA-Z0-9+&@#/%=~_']"
 PROVISIONED_HOST_PATTERN = r"(.+)\.(.+)\.(.+).redshift(-dev)?\.amazonaws\.com(.)*"
 
@@ -21,7 +22,7 @@ class RedshiftProperty:
             for k, v in kwargs.items():
                 setattr(self, k, v)
             return
-    
+
         # Otherwise, set up default properties
 
         # This option specifies whether the driver uses the DbUser value from the SAML assertion
@@ -110,7 +111,7 @@ class RedshiftProperty:
                 continue
             setattr(self, k, deepcopy(v))
 
-    def put(self, key: str, value: Any):
+    def put(self, key: str, value: Any) -> None:
         """
         Sets the value of the specified attribute if the value provided is not None.
         """
@@ -129,8 +130,12 @@ class RedshiftProperty:
 
         import re
 
-        return bool(re.fullmatch(pattern=SERVERLESS_HOST_PATTERN, string=str(self.host))) or bool(
-            re.fullmatch(pattern=SERVERLESS_WITH_WORKGROUP_HOST_PATTERN, string=str(self.host))
+        return bool(
+            re.fullmatch(pattern=SERVERLESS_HOST_PATTERN, string=str(self.host))
+        ) or bool(
+            re.fullmatch(
+                pattern=SERVERLESS_WITH_WORKGROUP_HOST_PATTERN, string=str(self.host)
+            )
         )
 
     @property
@@ -150,7 +155,9 @@ class RedshiftProperty:
         Sets RedshiftProperty is_cname attribute based on RedshiftProperty attribute values and host name Regex matching.
         """
         is_cname: bool = False
-        _logger.debug("determining if host indicates Redshift instance with custom name")
+        _logger.debug(
+            "determining if host indicates Redshift instance with custom name"
+        )
 
         if self.is_provisioned_host:
             _logger.debug("cluster identified as Redshift provisioned")
@@ -160,10 +167,14 @@ class RedshiftProperty:
             if self.serverless_work_group is not None:
                 _logger.debug("cluster identified as Redshift serverless with NLB")
             else:
-                _logger.debug("cluster identified as Redshift serverless with with custom name")
+                _logger.debug(
+                    "cluster identified as Redshift serverless with with custom name"
+                )
                 is_cname = True
         else:
-            _logger.debug("cluster identified as Redshift provisioned with with custom name/NLB")
+            _logger.debug(
+                "cluster identified as Redshift provisioned with with custom name/NLB"
+            )
             is_cname = True
 
         self.put(key="is_cname", value=is_cname)
@@ -182,12 +193,18 @@ class RedshiftProperty:
         _logger.debug("RedshiftProperty.set_serverless_acct_id")
         import re
 
-        for serverless_pattern in (SERVERLESS_WITH_WORKGROUP_HOST_PATTERN, SERVERLESS_HOST_PATTERN):
+        for serverless_pattern in (
+            SERVERLESS_WITH_WORKGROUP_HOST_PATTERN,
+            SERVERLESS_HOST_PATTERN,
+        ):
             m2 = re.fullmatch(pattern=serverless_pattern, string=self.host)
 
             if m2:
                 _logger.debug("host matches serverless pattern %s", serverless_pattern)
-                self.put(key="serverless_acct_id", value=m2.group(typing.cast(int, m2.lastindex) - 1))
+                self.put(
+                    key="serverless_acct_id",
+                    value=m2.group(cast(int, m2.lastindex) - 1),
+                )
                 _logger.debug("serverless_acct_id set to %s", self.region)
                 break
 
@@ -198,12 +215,16 @@ class RedshiftProperty:
         _logger.debug("RedshiftProperty.set_region_from_host")
         import re
 
-        patterns = (SERVERLESS_WITH_WORKGROUP_HOST_PATTERN, SERVERLESS_HOST_PATTERN) if self.is_serverless_host else (PROVISIONED_HOST_PATTERN,)
+        patterns = (
+            (SERVERLESS_WITH_WORKGROUP_HOST_PATTERN, SERVERLESS_HOST_PATTERN)
+            if self.is_serverless_host
+            else (PROVISIONED_HOST_PATTERN,)
+        )
 
         for host_pattern in patterns:
             if m2 := re.fullmatch(host_pattern, self.host):
                 _logger.debug("host matches pattern %s", host_pattern)
-                self.put(key="region", value=m2.group(typing.cast(int, m2.lastindex)))
+                self.put(key="region", value=m2.group(cast(int, m2.lastindex)))
                 _logger.debug("region set to %s", self.region)
                 break
 
@@ -216,10 +237,14 @@ class RedshiftProperty:
         _logger.debug("set_region_from_endpoint_lookup")
 
         if not all((self.host, self.port)):
-            _logger.debug("host and port were unspecified, exiting set_region_from_endpoint_lookup")
+            _logger.debug(
+                "host and port were unspecified, exiting set_region_from_endpoint_lookup"
+            )
             return
         try:
-            addr_response = socket.getaddrinfo(host=self.host, port=self.port, family=socket.AF_INET)
+            addr_response = socket.getaddrinfo(
+                host=self.host, port=self.port, family=socket.AF_INET
+            )
             _logger.debug("%s", addr_response)
             host_response = socket.gethostbyaddr(addr_response[0][4][0])
             ec2_instance_host = host_response[0]
@@ -243,7 +268,9 @@ class RedshiftProperty:
         _logger.debug("RedshiftProperty.set_serverless_work_group_from_host")
         import re
 
-        m2 = re.fullmatch(pattern=SERVERLESS_WITH_WORKGROUP_HOST_PATTERN, string=self.host)
+        m2 = re.fullmatch(
+            pattern=SERVERLESS_WITH_WORKGROUP_HOST_PATTERN, string=self.host
+        )
 
         if m2:
             _logger.debug("host matches serverless pattern %s", m2)

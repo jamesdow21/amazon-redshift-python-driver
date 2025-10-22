@@ -1,5 +1,4 @@
-import typing
-from datetime import timedelta as Timedelta
+from datetime import timedelta
 
 from redshift_connector.config import max_int4, max_int8, min_int4, min_int8
 
@@ -39,20 +38,32 @@ class Interval:
         OverflowError being raised.
     """
 
-    def __init__(self: "Interval", microseconds: int = 0, days: int = 0, months: int = 0) -> None:
-        self.microseconds = microseconds
-        self.days = days
-        self.months = months
+    def __init__(self, microseconds: int = 0, days: int = 0, months: int = 0) -> None:
+        self._microseconds = microseconds
+        self._days = days
+        self._months = months
 
-    def _setMicroseconds(self: "Interval", value: int) -> None:
+    @property
+    def microseconds(self) -> int:
+        return self._microseconds
+
+    @microseconds.setter
+    def _setMicroseconds(self, value: int) -> None:
         if not isinstance(value, int):
             raise TypeError("microseconds must be an integer type")
         elif not (min_int8 <= value < max_int8):
-            raise OverflowError("microseconds must be representable as a 64-bit integer")
+            raise OverflowError(
+                "microseconds must be representable as a 64-bit integer"
+            )
         else:
             self._microseconds = value
 
-    def _setDays(self: "Interval", value: int) -> None:
+    @property
+    def days(self) -> int:
+        return self._days
+
+    @days.setter
+    def _setDays(self, value: int) -> None:
         if not isinstance(value, int):
             raise TypeError("days must be an integer type")
         elif not (min_int4 <= value < max_int4):
@@ -60,7 +71,12 @@ class Interval:
         else:
             self._days = value
 
-    def _setMonths(self: "Interval", value: int) -> None:
+    @property
+    def months(self) -> int:
+        return self._months
+
+    @months.setter
+    def _setMonths(self, value: int) -> None:
         if not isinstance(value, int):
             raise TypeError("months must be an integer type")
         elif not (min_int4 <= value < max_int4):
@@ -68,26 +84,18 @@ class Interval:
         else:
             self._months = value
 
-    microseconds = property(lambda self: self._microseconds, _setMicroseconds)
-    days = property(lambda self: self._days, _setDays)
-    months = property(lambda self: self._months, _setMonths)
+    def __repr__(self) -> str:
+        return f"Interval(months={self.months}, days={self.days}, microseconds={self.microseconds})"
 
-    def __repr__(self: "Interval") -> str:
-        return "<Interval %s months %s days %s microseconds>" % (self.months, self.days, self.microseconds)
-
-    def __eq__(self: "Interval", other: object) -> bool:
+    def __eq__(self, other: object) -> bool:
         return (
-            other is not None
-            and isinstance(other, Interval)
+            isinstance(other, Interval)
             and self.months == other.months
             and self.days == other.days
             and self.microseconds == other.microseconds
         )
 
-    def __neq__(self: "Interval", other: "Interval") -> bool:
-        return not self.__eq__(other)
-
-    def total_seconds(self: "Interval") -> float:
+    def total_seconds(self) -> float:
         """Total seconds in the Interval, excluding month field."""
         return ((self.days * 86400) * 10**6 + self.microseconds) / 10**6
 
@@ -103,40 +111,39 @@ class IntervalYearToMonth(Interval):
     """
 
     def __init__(
-        self: "IntervalYearToMonth", months: int = 0, year_month: typing.Optional[typing.Tuple[int, int]] = None
+        self,
+        months: int = 0,
+        year_month: tuple[int, int] | None = None,
     ) -> None:
         if year_month is not None:
             year, month = year_month
-            self.months = year * 12 + month
+            self._months = year * 12 + month
         else:
-            self.months = months
+            self._months = months
 
-    def _setMicroseconds(self: "IntervalYearToMonth", value: int) -> None:
-        raise ValueError("microseconds cannot be set for an Interval Year To Month object")
+    @property
+    def microseconds(self) -> int:
+        return 0
 
-    def _setDays(self: "IntervalYearToMonth", value: int) -> None:
-        raise ValueError("days cannot be set for an Interval Year To Month object")
+    @property
+    def days(self) -> int:
+        return 0
 
-    def _setMonths(self: "IntervalYearToMonth", value: int) -> None:
-        return super(IntervalYearToMonth, self)._setMonths(value)
-
-    # microseconds = property(lambda self: self._microseconds, _setMicroseconds)
-    # days = property(lambda self: self._days, _setDays)
-    months = property(lambda self: self._months, _setMonths)
-
-    def getYearMonth(self: "IntervalYearToMonth") -> typing.Tuple[int, int]:
+    @property
+    def year_month(self) -> tuple[int, int]:
         years = int(self.months / 12)
         months = self.months - 12 * years
         return (years, months)
 
-    def __repr__(self: "IntervalYearToMonth") -> str:
-        return "<IntervalYearToMonth %s months>" % (self.months)
+    def __repr__(self) -> str:
+        return f"IntervalYearToMonth(months={self.months})"
 
-    def __eq__(self: "IntervalYearToMonth", other: object) -> bool:
-        return other is not None and isinstance(other, IntervalYearToMonth) and self.months == other.months
-
-    def __neq__(self: "IntervalYearToMonth", other: "Interval") -> bool:
-        return not self.__eq__(other)
+    def __eq__(self, other: object) -> bool:
+        return (
+            other is not None
+            and isinstance(other, IntervalYearToMonth)
+            and self.months == other.months
+        )
 
 
 class IntervalDayToSecond(Interval):
@@ -148,36 +155,31 @@ class IntervalDayToSecond(Interval):
 
     Note that 1day = 24 * 3600 * 1000000 microseconds.
     """
-
     def __init__(
-        self: "IntervalDayToSecond", microseconds: int = 0, timedelta: typing.Optional[Timedelta] = None
+        self,
+        microseconds: int = 0,
+        timedelta: timedelta | None = None,
     ) -> None:
-        if timedelta is not None:
-            self.microseconds = int(timedelta.total_seconds() * (10**6))
-        else:
-            self.microseconds = microseconds
+        self._microseconds = int(timedelta.total_seconds() * 1_000_000) if timedelta is not None else microseconds
 
-    def _setMicroseconds(self: "IntervalDayToSecond", value: int) -> None:
-        return super(IntervalDayToSecond, self)._setMicroseconds(value)
 
-    def _setDays(self: "IntervalDayToSecond", value: int) -> None:
-        raise ValueError("days cannot be set for an Interval Day To Second object")
+    @property
+    def days(self) -> int:
+        return 0
 
-    def _setMonths(self: "IntervalDayToSecond", value: int) -> None:
-        raise ValueError("months cannot be set for an Interval Day To Second object")
+    @property
+    def months(self) -> int:
+        return 0
 
-    microseconds = property(lambda self: self._microseconds, _setMicroseconds)
-    # days = property(lambda self: self._days, _setDays)
-    # months = property(lambda self: self._months, _setMonths)
+    def __repr__(self) -> str:
+        return f"IntervalDayToSecond(microseconds={self.microseconds})"
 
-    def __repr__(self: "IntervalDayToSecond") -> str:
-        return "<IntervalDayToSecond %s microseconds>" % (self.microseconds)
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, IntervalDayToSecond)
+            and self.microseconds == other.microseconds
+        )
 
-    def __eq__(self: "IntervalDayToSecond", other: object) -> bool:
-        return other is not None and isinstance(other, IntervalDayToSecond) and self.microseconds == other.microseconds
-
-    def __neq__(self: "IntervalDayToSecond", other: "Interval") -> bool:
-        return not self.__eq__(other)
-
-    def getTimedelta(self: "IntervalDayToSecond") -> Timedelta:
-        return Timedelta(microseconds=self.microseconds)
+    @property
+    def timedelta(self) -> timedelta:
+        return timedelta(microseconds=self.microseconds)

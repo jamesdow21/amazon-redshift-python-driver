@@ -1,10 +1,11 @@
 import functools
 import logging
 import re
-import typing
 from collections import deque
-from itertools import count, islice
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from itertools import islice
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Self, cast, no_type_check
 from warnings import warn
 
 from redshift_connector.metadataServerAPIHelper import MetadataServerAPIHelper
@@ -24,15 +25,13 @@ from redshift_connector.error import (
 )
 
 if TYPE_CHECKING:
+    import numpy
+    import pandas
+
     from redshift_connector.core import Connection
 
-    try:
-        import numpy  # type: ignore
-        import pandas  # type: ignore
-    except:
-        pass
 
-_logger: logging.Logger = logging.getLogger(__name__)
+_logger = logging.getLogger(__name__)
 
 
 class Cursor:
@@ -87,7 +86,7 @@ class Cursor:
         <http://www.python.org/dev/peps/pep-0249/>`_.
     """
 
-    def __init__(self: "Cursor", connection: "Connection", paramstyle=None) -> None:
+    def __init__(self, connection: "Connection", paramstyle: str | None = None) -> None:
         """
         A cursor object is returned by the :meth:`~Connection.cursor` method of a connection.
 
@@ -95,27 +94,23 @@ class Cursor:
         ----------
         connection : :class:`Connection`
             The :class:`Connection` object to associate with this :class:`Cursor`
-        paramstyle : Optional[str]
+        paramstyle : str | None
             The DB-API paramstyle to use with this :class:`Cursor`
         """
-        self._c: typing.Optional["Connection"] = connection
+        self._c: Connection | None = connection
         self.arraysize: int = 1
-        self.ps: typing.Optional[typing.Dict[str, typing.Any]] = None
+        self.ps: dict[str, Any] | None = None
         self._row_count: int = -1
         self._redshift_row_count: int = -1
         self._cached_rows: deque = deque()
-        if paramstyle is None:
-            self.paramstyle: str = redshift_connector.paramstyle
-        else:
-            self.paramstyle = paramstyle
-
+        self.paramstyle = paramstyle or redshift_connector.paramstyle
         self._metadataServerAPIHelper = MetadataServerAPIHelper(self)
         self._metadataAPIPostProcessing = MetadataAPIPostProcessing(self)
-        self._cur_catalog: str = None
-        self._SHOW_DATABASES_Col_index: typing.Optional = None
-        self._SHOW_SCHEMAS_Col_index: typing.Optional = None
-        self._SHOW_TABLES_Col_index: typing.Optional = None
-        self._SHOW_COLUMNS_Col_index: typing.Optional = None
+        self._cur_catalog: str | None = None
+        self._SHOW_DATABASES_Col_index = None
+        self._SHOW_SCHEMAS_Col_index = None
+        self._SHOW_TABLES_Col_index = None
+        self._SHOW_COLUMNS_Col_index = None
 
         # The minimum show discovery version for the following metadata api was version 2:
         # get_catalogs, get_schemas, get_tables, get_columns
@@ -123,19 +118,25 @@ class Cursor:
 
         _logger.debug("Cursor.paramstyle=%s", self.paramstyle)
 
-    def __enter__(self: "Cursor") -> "Cursor":
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self: "Cursor", exc_type, exc_value, traceback) -> None:
+    def __exit__(
+        self,
+        exc_type: Exception,
+        exc_value: type[Exception],
+        traceback: TracebackType,
+        /,
+    ) -> None:
         self.close()
 
     @property
-    def connection(self: "Cursor") -> typing.Optional["Connection"]:
+    def connection(self) -> "Connection | None":
         warn("DB-API extension cursor.connection used", stacklevel=3)
         return self._c
 
     @property
-    def rowcount(self: "Cursor") -> int:
+    def rowcount(self) -> int:
         """
         This read-only attribute specifies the number of rows that the last .execute*() produced
         (for DQL statements like SELECT) or affected (for DML statements like UPDATE or INSERT).
@@ -146,7 +147,7 @@ class Cursor:
         return self._row_count
 
     @property
-    def redshift_rowcount(self: "Cursor") -> int:
+    def redshift_rowcount(self) -> int:
         """
         Native to ``redshift_connector``, this read-only attribute specifies the number of rows that the last .execute*() produced.
 
@@ -158,17 +159,16 @@ class Cursor:
         """
         return self._redshift_row_count
 
-    @typing.no_type_check
+    @no_type_check
     @functools.lru_cache()
-    def truncated_row_desc(self: "Cursor"):
-        _data: typing.List[
-            typing.Optional[typing.Union[typing.Tuple[typing.Callable, int], typing.Tuple[typing.Callable]]]
-        ] = []
+    def truncated_row_desc(self) -> list[tuple[Callable, int] | tuple[Callable] | None]:
+        _data: list[tuple[Callable, int] | tuple[Callable] | None] = []
 
         for cidx in range(len(self.ps["row_desc"])):
-            if self._c._client_protocol_version == ClientProtocolVersion.BINARY and self.ps["row_desc"][cidx][
-                "type_oid"
-            ] in (1700,):
+            if (
+                self._c._client_protocol_version == ClientProtocolVersion.BINARY
+                and self.ps["row_desc"][cidx]["type_oid"] in (1700,)
+            ):
                 scale: int
                 if self.ps["row_desc"][cidx]["type_modifier"] != -1:
                     scale = (self.ps["row_desc"][cidx]["type_modifier"] - 4) & 0xFFFF
@@ -180,21 +180,24 @@ class Cursor:
 
         return _data
 
-    description = property(lambda self: self._getDescription())
-
-    def _getDescription(self: "Cursor") -> typing.Optional[typing.List[typing.Optional[typing.Tuple]]]:
+    @property
+    def description(self) -> list[tuple | None] | None:
         if self.ps is None:
             return None
-        row_desc: typing.List[typing.Dict[str, typing.Union[bytes, str, int, typing.Callable]]] = self.ps["row_desc"]
-        if len(row_desc) == 0:
+        row_desc: list[dict[str, str | bytes | int]] = self.ps["row_desc"]
+        if not row_desc:
             return None
-        columns: typing.List[typing.Optional[typing.Tuple]] = []
+        columns: list[tuple | None] = []
         for col in row_desc:
             try:
-                col_name: typing.Union[str, bytes] = typing.cast(bytes, col["label"]).decode(_client_encoding)
+                col_name: str | bytes = col["label"].decode(_client_encoding)
             except UnicodeError:
-                warn("failed to decode column name: {}, reverting to bytes".format(col["label"]))  # type: ignore
-                col_name = typing.cast(bytes, col["label"])
+                warn(
+                    "failed to decode column name: {}, reverting to bytes".format(
+                        col["label"]
+                    )
+                )  # type: ignore
+                col_name = cast(bytes, col["label"])
             columns.append((col_name, col["type_oid"], None, None, None, None, None))
         return columns
 
@@ -203,7 +206,13 @@ class Cursor:
     # or mapping and will be bound to variables in the operation.
     # <p>
     # Stability: Part of the DBAPI 2.0 specification.
-    def execute(self: "Cursor", operation, args=None, stream=None, merge_socket_read=False) -> "Cursor":
+    def execute(
+        self,
+        operation,
+        args=None,
+        stream=None,
+        merge_socket_read=False,
+    ) -> Self:
         """Executes a database operation.  Parameters may be provided as a
         sequence, or as a mapping, depending upon the value of
         :data:`paramstyle`.
@@ -214,7 +223,7 @@ class Cursor:
         :param operation: str
             The SQL statement to execute.
 
-        :param args: typing.Union[typing.Mapping, typing.Dict, list]
+        :param args: Mapping | list
             If :data:`paramstyle` is ``qmark``, ``numeric``, or ``format``,
             this argument should be an array of parameters to bind into the
             statement.  If :data:`paramstyle` is ``named``, the argument should
@@ -256,14 +265,18 @@ class Cursor:
             self._c.execute(self, operation, args)
         except Exception as e:
             try:
-                _logger.debug("Cursor's connection._usock state: %s", str(self._c._usock.__dict__))
-                _logger.debug("Cursor's connection._sock is closed: %s", str(self._c._sock.closed))
-            except:
+                _logger.debug(
+                    "Cursor's connection._usock state: %s", str(self._c._usock.__dict__)
+                )
+                _logger.debug(
+                    "Cursor's connection._sock is closed: %s", str(self._c._sock.closed)
+                )
+            except Exception:
                 pass
             raise e
         return self
 
-    def executemany(self: "Cursor", operation, param_sets) -> "Cursor":
+    def executemany(self, operation, param_sets) -> Self:
         """Prepare a database operation, and then execute it against all
         parameter sequences or mappings provided.
 
@@ -281,8 +294,8 @@ class Cursor:
         -------
         The Cursor object used for executing the specified database operation: :class:`Cursor`
         """
-        rowcounts: typing.List[int] = []
-        redshift_rowcounts: typing.List[int] = []
+        rowcounts: list[int] = []
+        redshift_rowcounts: list[int] = []
         for parameters in param_sets:
             self.execute(operation, parameters)
             rowcounts.append(self._row_count)
@@ -293,14 +306,14 @@ class Cursor:
         return self
 
     def insert_data_bulk(
-        self: "Cursor",
+        self,
         filename: str,
         table_name: str,
-        parameter_indices: typing.List[int],
-        column_names: typing.List[str],
+        parameter_indices: list[int],
+        column_names: list[str],
         delimiter: str,
         batch_size: int = 1,
-    ) -> "Cursor":
+    ) -> Self:
         """runs a single bulk insert statement into the database.
         This method is native to redshift_connector.
          :param filename: str
@@ -322,14 +335,20 @@ class Cursor:
         if batch_size < 1:
             raise InterfaceError("batch_size must be greater than 1")
         if not self.__is_valid_table(table_name):
-            raise InterfaceError("Invalid table name passed to insert_data_bulk: {}".format(table_name))
+            raise InterfaceError(
+                "Invalid table name passed to insert_data_bulk: {}".format(table_name)
+            )
         if not self.__has_valid_columns(table_name, column_names):
-            raise InterfaceError("Invalid column names passed to insert_data_bulk: {}".format(table_name))
+            raise InterfaceError(
+                "Invalid column names passed to insert_data_bulk: {}".format(table_name)
+            )
         orig_paramstyle = self.paramstyle
         import csv
 
         if len(column_names) != len(parameter_indices):
-            raise InterfaceError("Column names and parameter indexes must be the same length")
+            raise InterfaceError(
+                "Column names and parameter indexes must be the same length"
+            )
         base_stmt = f"INSERT INTO  {table_name} ("
         base_stmt += ", ".join(column_names)
         base_stmt += ") VALUES "
@@ -338,7 +357,7 @@ class Cursor:
             with open(filename) as csv_file:
                 reader = csv.reader(csv_file, delimiter=delimiter)
                 next(reader)
-                values_list: typing.List[str] = []
+                values_list: list[str] = []
                 row_count = 0
                 for row in reader:
                     if row_count == batch_size:
@@ -366,12 +385,14 @@ class Cursor:
 
         return self
 
-    def __has_valid_columns(self: "Cursor", table: str, columns: typing.List[str]) -> bool:
-        split_table_name: typing.List[str] = table.split(".")
+    def __has_valid_columns(self, table: str, columns: list[str]) -> bool:
+        split_table_name: list[str] = table.split(".")
         q: str = "select 1 from pg_catalog.svv_all_columns where table_name = ? and column_name = ?"
         if len(split_table_name) == 2:
             q += " and schema_name = ?"
-            param_list = [[split_table_name[1], c, split_table_name[0]] for c in columns]
+            param_list = [
+                [split_table_name[1], c, split_table_name[0]] for c in columns
+            ]
         else:
             param_list = [[split_table_name[0], c] for c in columns]
         temp = self.paramstyle
@@ -386,8 +407,12 @@ class Cursor:
                             q, params
                         )
                     )
-                if typing.cast(typing.List[int], res)[0] != 1:
-                    raise InterfaceError("Invalid column name: {} specified for table: {}".format(params[1], table))
+                if cast(list[int], res)[0] != 1:
+                    raise InterfaceError(
+                        "Invalid column name: {} specified for table: {}".format(
+                            params[1], table
+                        )
+                    )
         except:
             raise
         finally:
@@ -398,11 +423,19 @@ class Cursor:
 
     def callproc(self, procname, parameters=None):
         args = [] if parameters is None else parameters
-        operation = "CALL " + self.__sanitize_str(procname) + "(" + ", ".join(["%s" for _ in args]) + ")"
+        operation = (
+            "CALL "
+            + self.__sanitize_str(procname)
+            + "("
+            + ", ".join(["%s" for _ in args])
+            + ")"
+        )
         from redshift_connector.core import convert_paramstyle
 
         try:
-            statement, make_args = convert_paramstyle(DbApiParamstyle.FORMAT.value, operation)
+            statement, make_args = convert_paramstyle(
+                DbApiParamstyle.FORMAT.value, operation
+            )
             vals = make_args(args)
             self.execute(statement, vals)
 
@@ -414,7 +447,7 @@ class Cursor:
             else:
                 raise e
 
-    def fetchone(self: "Cursor") -> typing.Optional[typing.List]:
+    def fetchone(self) -> list[Any] | None:
         """Fetch the next row of a query result set.
 
         This method is part of the `DBAPI 2.0 specification
@@ -422,7 +455,7 @@ class Cursor:
 
         Returns
         -------
-        A row as a sequence of field values, or ``None`` if no more rows are available:typing.Optional[typing.List]
+        A row as a sequence of field values, or ``None`` if no more rows are available:list[Any] | None
         """
         try:
             return next(self)
@@ -433,7 +466,7 @@ class Cursor:
         except AttributeError:
             raise ProgrammingError("attempting to use unexecuted cursor")
 
-    def fetchmany(self: "Cursor", num: typing.Optional[int] = None) -> typing.Tuple:
+    def fetchmany(self, num: int | None = None) -> tuple:
         """Fetches the next set of rows of a query result.
 
         This method is part of the `DBAPI 2.0 specification
@@ -448,7 +481,7 @@ class Cursor:
 
             A sequence, each entry of which is a sequence of field values
             making up a row.  If no more rows are available, an empty sequence
-            will be returned.:typing.Tuple
+            will be returned.:tuple
 
         """
         try:
@@ -456,7 +489,7 @@ class Cursor:
         except TypeError:
             raise ProgrammingError("attempting to use unexecuted cursor")
 
-    def fetchall(self: "Cursor") -> typing.Tuple:
+    def fetchall(self) -> tuple:
         """Fetches all remaining rows of a query result.
 
         This method is part of the `DBAPI 2.0 specification
@@ -472,7 +505,7 @@ class Cursor:
         except TypeError:
             raise ProgrammingError("attempting to use unexecuted cursor")
 
-    def close(self: "Cursor") -> None:
+    def close(self) -> None:
         """Closes the cursor.
 
         This method is part of the `DBAPI 2.0 specification
@@ -487,28 +520,28 @@ class Cursor:
         """
         self._c = None
 
-    def __iter__(self: "Cursor") -> "Cursor":
+    def __iter__(self) -> Self:
         """A cursor object is iterable to retrieve the rows from a query.
 
         This is a DBAPI 2.0 extension.
         """
         return self
 
-    def setinputsizes(self: "Cursor", *sizes):
+    def setinputsizes(self, *sizes) -> None:
         """This method is part of the `DBAPI 2.0 specification
         <http://www.python.org/dev/peps/pep-0249/>`_, however, it is not
         implemented.
         """
         pass
 
-    def setoutputsize(self: "Cursor", size, column=None):
+    def setoutputsize(self, size, column=None) -> None:
         """This method is part of the `DBAPI 2.0 specification
         <http://www.python.org/dev/peps/pep-0249/>`_, however, it is not
         implemented.
         """
         pass
 
-    def __next__(self: "Cursor") -> typing.List:
+    def __next__(self) -> list:
         try:
             return self._cached_rows.popleft()
         except IndexError:
@@ -519,7 +552,7 @@ class Cursor:
             else:
                 raise StopIteration()
 
-    def fetch_dataframe(self: "Cursor", num: typing.Optional[int] = None) -> "pandas.DataFrame":
+    def fetch_dataframe(self, num: int | None = None) -> "pandas.DataFrame":
         """
         Fetches a user defined number of rows of a query result as a :class:`pandas.DataFrame`.
 
@@ -536,23 +569,26 @@ class Cursor:
         except ModuleNotFoundError:
             raise ModuleNotFoundError(MISSING_MODULE_ERROR_MSG.format(module="pandas"))
 
-        columns: typing.Optional[typing.List[typing.Union[str, bytes]]] = None
+        columns: list[str | bytes] | None = None
         try:
             columns = [column[0].lower() for column in self.description]
-        except:
-            warn("No row description was found. pandas dataframe will be missing column labels.", stacklevel=2)
+        except Exception:
+            warn(
+                "No row description was found. pandas dataframe will be missing column labels.",
+                stacklevel=2,
+            )
 
         if num:
             fetcheddata: tuple = self.fetchmany(num)
         else:
             fetcheddata = self.fetchall()
 
-        result: typing.List = [tuple(column for column in rows) for rows in fetcheddata]
+        result: list = [tuple(column for column in rows) for rows in fetcheddata]
 
         return pandas.DataFrame(result, columns=columns)
 
-    def __is_valid_table(self: "Cursor", table: str) -> bool:
-        split_table_name: typing.List[str] = table.split(".")
+    def __is_valid_table(self, table: str) -> bool:
+        split_table_name: list[str] = table.split(".")
 
         if len(split_table_name) > 2:
             return False
@@ -578,7 +614,7 @@ class Cursor:
 
         return result[0] == 1 if result is not None else False
 
-    def write_dataframe(self: "Cursor", df: "pandas.DataFrame", table: str) -> None:
+    def write_dataframe(self, df: "pandas.DataFrame", table: str) -> None:
         """
         Inserts a :class:`pandas.DataFrame` into a table within the current database.
 
@@ -597,7 +633,9 @@ class Cursor:
             raise ModuleNotFoundError(MISSING_MODULE_ERROR_MSG.format(module="pandas"))
 
         if not self.__is_valid_table(table):
-            raise InterfaceError("Invalid table name passed to write_dataframe: {}".format(table))
+            raise InterfaceError(
+                "Invalid table name passed to write_dataframe: {}".format(table)
+            )
         sanitized_table_name: str = self.__sanitize_str(table)
         arrays: list = df.values.tolist()
         placeholder: str = ", ".join(["%s"] * len(arrays[0]))
@@ -613,14 +651,16 @@ class Cursor:
                 self.execute(sql, arrays[0])
             elif len(arrays) > 1:
                 self.executemany(sql, arrays)
-        except:
+        except Exception:
             raise InterfaceError(
-                "An error occurred when attempting to insert the pandas.DataFrame into ${}".format(table)
+                "An error occurred when attempting to insert the pandas.DataFrame into ${}".format(
+                    table
+                )
             )
         finally:
             self.paramstyle = cursor_paramstyle
 
-    def fetch_numpy_array(self: "Cursor", num: typing.Optional[int] = None) -> "numpy.ndarray":
+    def fetch_numpy_array(self, num: int | None = None) -> "numpy.ndarray":
         """
         Fetches a user defined number of rows of a query result as a :class:`numpy.ndarray`.
 
@@ -638,17 +678,17 @@ class Cursor:
             raise ModuleNotFoundError(MISSING_MODULE_ERROR_MSG.format(module="numpy"))
 
         if num:
-            fetched: typing.Tuple = self.fetchmany(num)
+            fetched: tuple = self.fetchmany(num)
         else:
             fetched = self.fetchall()
 
         return numpy.array(fetched)
 
     def get_procedures(
-        self: "Cursor",
-        catalog: typing.Optional[str] = None,
-        schema_pattern: typing.Optional[str] = None,
-        procedure_name_pattern: typing.Optional[str] = None,
+        self,
+        catalog: str | None = None,
+        schema_pattern: str | None = None,
+        procedure_name_pattern: str | None = None,
     ) -> tuple:
         sql: str = (
             "SELECT current_database() AS PROCEDURE_CAT, n.nspname AS PROCEDURE_SCHEM, p.proname AS PROCEDURE_NAME, "
@@ -665,7 +705,7 @@ class Cursor:
             " LEFT JOIN pg_catalog.pg_namespace pn ON (c.relnamespace=pn.oid AND pn.nspname='pg_catalog') "
             " WHERE p.pronamespace=n.oid "
         )
-        query_args: typing.List[str] = []
+        query_args: list[str] = []
         if schema_pattern is not None and schema_pattern != "":
             sql += " AND n.nspname LIKE ?"
             query_args.append(self.__sanitize_str(schema_pattern))
@@ -696,49 +736,70 @@ class Cursor:
         return procedures
 
     def _get_catalog_filter_conditions(
-        self: "Cursor",
-        catalog: typing.Optional[str],
+        self,
+        catalog: str | None,
         api_supported_only_for_connected_database: bool,
-        database_col_name: typing.Optional[str],
+        database_col_name: str | None,
     ) -> str:
         if self._c is None:
             raise InterfaceError("connection is closed")
 
         catalog_filter: str = ""
         if catalog is not None and catalog != "":
-            if self._c.is_single_database_metadata is True or api_supported_only_for_connected_database is True:
-                catalog_filter += " AND current_database() = {catalog}".format(catalog=self.__escape_quotes(catalog))
+            if (
+                self._c.is_single_database_metadata is True
+                or api_supported_only_for_connected_database is True
+            ):
+                catalog_filter += " AND current_database() = {catalog}".format(
+                    catalog=self.__escape_quotes(catalog)
+                )
             else:
                 if database_col_name is None or database_col_name == "":
                     database_col_name = "database_name"
                 catalog_filter += " AND {col_name} = {catalog}".format(
-                    col_name=self.__sanitize_str(database_col_name), catalog=self.__escape_quotes(catalog)
+                    col_name=self.__sanitize_str(database_col_name),
+                    catalog=self.__escape_quotes(catalog),
                 )
         return catalog_filter
 
     def get_schemas(
-        self: "Cursor", catalog: typing.Optional[str] = None, schema_pattern: typing.Optional[str] = None
+        self,
+        catalog: str | None = None,
+        schema_pattern: str | None = None,
     ) -> tuple:
         if self._c is None:
             raise InterfaceError("connection is closed")
 
         if self.supportSHOWDiscovery() >= self._MIN_SHOW_DISCOVERY_VERSION:
-            _logger.debug("Support SHOW command. get_schemas with catalog = %s, schema_pattern = %s", catalog, schema_pattern)
+            _logger.debug(
+                "Support SHOW command. get_schemas with catalog = %s, schema_pattern = %s",
+                catalog,
+                schema_pattern,
+            )
 
             # Commented out the following line since the Driver will temporarily accept empty string but will block in near future
             # ret_empty: bool = self.is_empty(catalog) or self.is_empty(schema_pattern)
             ret_empty: bool = False
 
-            schemas: typing.Tuple = self._metadataAPIPostProcessing.get_schema_post_processing(self._metadataServerAPIHelper.get_schema_server_api(catalog, schema_pattern, ret_empty, self._c.is_single_database_metadata))
+            schemas: tuple = self._metadataAPIPostProcessing.get_schema_post_processing(
+                self._metadataServerAPIHelper.get_schema_server_api(
+                    catalog,
+                    schema_pattern,
+                    ret_empty,
+                    self._c.is_single_database_metadata,
+                )
+            )
 
             return schemas
         else:
             return self.get_schemas_legacy_hardcoded_query(catalog, schema_pattern)
 
     def get_schemas_legacy_hardcoded_query(
-        self: "Cursor", catalog: typing.Optional[str] = None, schema_pattern: typing.Optional[str] = None
+        self,
+        catalog: str | None = None,
+        schema_pattern: str | None = None,
     ) -> tuple:
-        query_args: typing.List[str] = []
+        query_args: list[str] = []
         sql: str = ""
         if self._c.is_single_database_metadata is True:
             sql = (
@@ -787,10 +848,10 @@ class Cursor:
         return schemas
 
     def get_primary_keys(
-        self: "Cursor",
-        catalog: typing.Optional[str] = None,
-        schema: typing.Optional[str] = None,
-        table: typing.Optional[str] = None,
+        self,
+        catalog: str | None = None,
+        schema: str | None = None,
+        table: str | None = None,
     ) -> tuple:
         sql: str = (
             "SELECT "
@@ -813,7 +874,7 @@ class Cursor:
             "i.indisprimary  AND "
             "ct.relnamespace = n.oid "
         )
-        query_args: typing.List[str] = []
+        query_args: list[str] = []
         if schema is not None and schema != "":
             sql += " AND n.nspname = ?"
             query_args.append(self.__sanitize_str(schema))
@@ -838,7 +899,7 @@ class Cursor:
         keys: tuple = self.fetchall()
         return keys
 
-    def get_catalogs(self: "Cursor") -> typing.Tuple:
+    def get_catalogs(self) -> tuple:
         """
         Redshift does not support multiple catalogs from a single connection, so to reduce confusion we only return the
         current catalog.
@@ -857,16 +918,22 @@ class Cursor:
                 sql = "select current_database as TABLE_CAT FROM current_database() ORDER BY TABLE_CAT"
 
                 self.execute(sql)
-                catalogs: typing.Tuple = self.fetchall()
-                self._metadataAPIPostProcessing.set_row_description(self._metadataAPIPostProcessing._get_catalogs_col)
+                catalogs: tuple = self.fetchall()
+                self._metadataAPIPostProcessing.set_row_description(
+                    self._metadataAPIPostProcessing._get_catalogs_col
+                )
             else:
-                catalogs: typing.Tuple = self._metadataAPIPostProcessing.get_catalog_post_processing(self._metadataServerAPIHelper.get_catalog_server_api())
+                catalogs: tuple = (
+                    self._metadataAPIPostProcessing.get_catalog_post_processing(
+                        self._metadataServerAPIHelper.get_catalog_server_api()
+                    )
+                )
 
             return catalogs
         else:
             return self.get_catalogs_legacy_hardcoded_query()
 
-    def get_catalogs_legacy_hardcoded_query(self: "Cursor") -> typing.Tuple:
+    def get_catalogs_legacy_hardcoded_query(self) -> tuple:
         sql: str = ""
         if self._c.is_single_database_metadata is True:
             sql = "select current_database as TABLE_CAT FROM current_database()"
@@ -876,14 +943,14 @@ class Cursor:
         sql += " ORDER BY TABLE_CAT"
 
         self.execute(sql)
-        catalogs: typing.Tuple = self.fetchall()
+        catalogs: tuple = self.fetchall()
         return catalogs
 
     def get_tables(
-        self: "Cursor",
-        catalog: typing.Optional[str] = None,
-        schema_pattern: typing.Optional[str] = None,
-        table_name_pattern: typing.Optional[str] = None,
+        self,
+        catalog: str | None = None,
+        schema_pattern: str | None = None,
+        table_name_pattern: str | None = None,
         types: list = [],
     ) -> tuple:
         """
@@ -906,30 +973,48 @@ class Cursor:
             types = []
 
         if self.supportSHOWDiscovery() >= self._MIN_SHOW_DISCOVERY_VERSION:
-            _logger.debug("Support SHOW command. get_tables with catalog = %s, schema_pattern = %s, table_name_pattern = %s", catalog, schema_pattern, table_name_pattern)
+            _logger.debug(
+                "Support SHOW command. get_tables with catalog = %s, schema_pattern = %s, table_name_pattern = %s",
+                catalog,
+                schema_pattern,
+                table_name_pattern,
+            )
 
             # Commented out the following line since the Driver will temporarily accept empty string but will block in near future
             # ret_empty: bool = self.is_empty(catalog) or self.is_empty(schema_pattern) or self.is_empty(table_name_pattern)
             ret_empty: bool = False
 
-            tables: typing.Tuple = self._metadataAPIPostProcessing.get_table_post_processing(self._metadataServerAPIHelper.get_table_server_api(catalog, schema_pattern, table_name_pattern, ret_empty, self._c.is_single_database_metadata), types)
+            tables: tuple = self._metadataAPIPostProcessing.get_table_post_processing(
+                self._metadataServerAPIHelper.get_table_server_api(
+                    catalog,
+                    schema_pattern,
+                    table_name_pattern,
+                    ret_empty,
+                    self._c.is_single_database_metadata,
+                ),
+                types,
+            )
 
             return tables
         else:
-            return self.get_tables_legacy_hardcoded_query(catalog, schema_pattern, table_name_pattern, types)
+            return self.get_tables_legacy_hardcoded_query(
+                catalog, schema_pattern, table_name_pattern, types
+            )
 
     def get_tables_legacy_hardcoded_query(
-        self: "Cursor",
-        catalog: typing.Optional[str] = None,
-        schema_pattern: typing.Optional[str] = None,
-        table_name_pattern: typing.Optional[str] = None,
+        self,
+        catalog: str | None = None,
+        schema_pattern: str | None = None,
+        table_name_pattern: str | None = None,
         types: list = [],
     ) -> tuple:
         sql: str = ""
-        sql_args: typing.Tuple[str, ...] = tuple()
+        sql_args: tuple[str, ...] = tuple()
         schema_pattern_type: str = self.__schema_pattern_match(schema_pattern)
         if schema_pattern_type == "LOCAL_SCHEMA_QUERY":
-            sql, sql_args = self.__build_local_schema_tables_query(catalog, schema_pattern, table_name_pattern, types)
+            sql, sql_args = self.__build_local_schema_tables_query(
+                catalog, schema_pattern, table_name_pattern, types
+            )
         elif schema_pattern_type == "NO_SCHEMA_UNIVERSAL_QUERY":
             if self._c.is_single_database_metadata is True:
                 sql, sql_args = self.__build_universal_schema_tables_query(
@@ -959,12 +1044,12 @@ class Cursor:
         return tables
 
     def __build_local_schema_tables_query(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        table_name_pattern: typing.Optional[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        table_name_pattern: str | None,
         types: list,
-    ) -> typing.Tuple[str, typing.Tuple[str, ...]]:
+    ) -> tuple[str, tuple[str, ...]]:
         sql: str = (
             "SELECT CAST(current_database() AS VARCHAR(124)) AS TABLE_CAT, n.nspname AS TABLE_SCHEM, c.relname AS TABLE_NAME, "
             " CASE n.nspname ~ '^pg_' OR n.nspname = 'information_schema' "
@@ -1012,29 +1097,35 @@ class Cursor:
             " WHERE c.relnamespace = n.oid "
         )
         filter_clause, filter_args = self.__get_table_filter_clause(
-            catalog, schema_pattern, table_name_pattern, types, "LOCAL_SCHEMA_QUERY", True, None
+            catalog,
+            schema_pattern,
+            table_name_pattern,
+            types,
+            "LOCAL_SCHEMA_QUERY",
+            True,
+            None,
         )
         orderby: str = " ORDER BY TABLE_TYPE,TABLE_SCHEM,TABLE_NAME "
 
         return sql + filter_clause + orderby, filter_args
 
     def __get_table_filter_clause(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        table_name_pattern: typing.Optional[str],
-        types: typing.List[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        table_name_pattern: str | None,
+        types: list[str],
         schema_pattern_type: str,
         api_supported_only_for_connected_database: bool,
-        database_col_name: typing.Optional[str],
-    ) -> typing.Tuple[str, typing.Tuple[str, ...]]:
+        database_col_name: str | None,
+    ) -> tuple[str, tuple[str, ...]]:
         filter_clause: str = ""
         use_schemas: str = "SCHEMAS"
 
         filter_clause += self._get_catalog_filter_conditions(
             catalog, api_supported_only_for_connected_database, database_col_name
         )
-        query_args: typing.List[str] = []
+        query_args: list[str] = []
 
         if schema_pattern is not None and schema_pattern != "":
             filter_clause += " AND TABLE_SCHEM LIKE ?"
@@ -1053,13 +1144,16 @@ class Cursor:
                                 type, table_type_clauses.keys()
                             )
                         )
-                    clauses: typing.Optional[typing.Dict[str, str]] = table_type_clauses[type]
+                    clauses: dict[str, str] | None = table_type_clauses[type]
                     if clauses is not None:
                         cluase: str = clauses[use_schemas]
                         orclause += " OR ( {cluase} ) ".format(cluase=cluase)
                 filter_clause += orclause + ") "
 
-            elif schema_pattern_type == "NO_SCHEMA_UNIVERSAL_QUERY" or schema_pattern_type == "EXTERNAL_SCHEMA_QUERY":
+            elif (
+                schema_pattern_type == "NO_SCHEMA_UNIVERSAL_QUERY"
+                or schema_pattern_type == "EXTERNAL_SCHEMA_QUERY"
+            ):
                 filter_clause += " AND TABLE_TYPE IN ( "
                 length = len(types)
                 for type in types:
@@ -1079,12 +1173,12 @@ class Cursor:
         return filter_clause, tuple(query_args)
 
     def __build_universal_schema_tables_query(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        table_name_pattern: typing.Optional[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        table_name_pattern: str | None,
         types: list,
-    ) -> typing.Tuple[str, typing.Tuple[str, ...]]:
+    ) -> tuple[str, tuple[str, ...]]:
         sql: str = (
             "SELECT * FROM (SELECT CAST(current_database() AS VARCHAR(124)) AS TABLE_CAT,"
             " table_schema AS TABLE_SCHEM,"
@@ -1116,19 +1210,25 @@ class Cursor:
             " WHERE true "
         )
         filter_clause, filter_args = self.__get_table_filter_clause(
-            catalog, schema_pattern, table_name_pattern, types, "NO_SCHEMA_UNIVERSAL_QUERY", True, None
+            catalog,
+            schema_pattern,
+            table_name_pattern,
+            types,
+            "NO_SCHEMA_UNIVERSAL_QUERY",
+            True,
+            None,
         )
         orderby: str = " ORDER BY TABLE_TYPE,TABLE_SCHEM,TABLE_NAME "
         sql += filter_clause + orderby
         return sql, filter_args
 
     def __build_universal_all_schema_tables_query(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        table_name_pattern: typing.Optional[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        table_name_pattern: str | None,
         types: list,
-    ) -> typing.Tuple[str, typing.Tuple[str, ...]]:
+    ) -> tuple[str, tuple[str, ...]]:
         sql: str = (
             "SELECT * FROM (SELECT CAST(DATABASE_NAME AS VARCHAR(124)) AS TABLE_CAT,"
             " SCHEMA_NAME AS TABLE_SCHEM,"
@@ -1152,7 +1252,13 @@ class Cursor:
             " WHERE true "
         )
         filter_clause, filter_args = self.__get_table_filter_clause(
-            catalog, schema_pattern, table_name_pattern, types, "NO_SCHEMA_UNIVERSAL_QUERY", False, "TABLE_CAT"
+            catalog,
+            schema_pattern,
+            table_name_pattern,
+            types,
+            "NO_SCHEMA_UNIVERSAL_QUERY",
+            False,
+            "TABLE_CAT",
         )
         orderby: str = " ORDER BY TABLE_TYPE,TABLE_SCHEM,TABLE_NAME "
 
@@ -1162,12 +1268,12 @@ class Cursor:
         return sql, filter_args
 
     def __build_external_schema_tables_query(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        table_name_pattern: typing.Optional[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        table_name_pattern: str | None,
         types: list,
-    ) -> typing.Tuple[str, typing.Tuple[str, ...]]:
+    ) -> tuple[str, tuple[str, ...]]:
         sql: str = (
             "SELECT * FROM (SELECT CAST(current_database() AS VARCHAR(124)) AS TABLE_CAT,"
             " schemaname AS table_schem,"
@@ -1183,18 +1289,24 @@ class Cursor:
             " WHERE true "
         )
         filter_clause, filter_args = self.__get_table_filter_clause(
-            catalog, schema_pattern, table_name_pattern, types, "EXTERNAL_SCHEMA_QUERY", True, None
+            catalog,
+            schema_pattern,
+            table_name_pattern,
+            types,
+            "EXTERNAL_SCHEMA_QUERY",
+            True,
+            None,
         )
         orderby: str = " ORDER BY TABLE_TYPE,TABLE_SCHEM,TABLE_NAME "
         sql += filter_clause + orderby
         return sql, filter_args
 
     def get_columns(
-        self: "Cursor",
-        catalog: typing.Optional[str] = None,
-        schema_pattern: typing.Optional[str] = None,
-        tablename_pattern: typing.Optional[str] = None,
-        columnname_pattern: typing.Optional[str] = None,
+        self,
+        catalog: str | None = None,
+        schema_pattern: str | None = None,
+        tablename_pattern: str | None = None,
+        columnname_pattern: str | None = None,
     ) -> tuple:
         """
         Returns a list of all columns in a specific table in Amazon Redshift database.
@@ -1214,24 +1326,41 @@ class Cursor:
             raise InterfaceError("connection is closed")
 
         if self.supportSHOWDiscovery() >= self._MIN_SHOW_DISCOVERY_VERSION:
-            _logger.debug("Support SHOW command. get_columns with catalog = %s, schema_pattern = %s, table_name_pattern = %s, column_name_pattern = %s", catalog, schema_pattern, tablename_pattern, columnname_pattern)
+            _logger.debug(
+                "Support SHOW command. get_columns with catalog = %s, schema_pattern = %s, table_name_pattern = %s, column_name_pattern = %s",
+                catalog,
+                schema_pattern,
+                tablename_pattern,
+                columnname_pattern,
+            )
 
             # Commented out the following line since the Driver will temporarily accept empty string but will block in near future
             # ret_empty: bool = self.is_empty(catalog) or self.is_empty(schema_pattern) or self.is_empty(tablename_pattern) or self.is_empty(columnname_pattern)
             ret_empty: bool = False
 
-            columns: typing.Tuple = self._metadataAPIPostProcessing.get_column_post_processing(self._metadataServerAPIHelper.get_column_server_api(catalog, schema_pattern, tablename_pattern, columnname_pattern, ret_empty, self._c.is_single_database_metadata))
+            columns: tuple = self._metadataAPIPostProcessing.get_column_post_processing(
+                self._metadataServerAPIHelper.get_column_server_api(
+                    catalog,
+                    schema_pattern,
+                    tablename_pattern,
+                    columnname_pattern,
+                    ret_empty,
+                    self._c.is_single_database_metadata,
+                )
+            )
 
             return columns
         else:
-            return self.get_columns_legacy_hardcoded_query(catalog, schema_pattern, tablename_pattern, columnname_pattern)
+            return self.get_columns_legacy_hardcoded_query(
+                catalog, schema_pattern, tablename_pattern, columnname_pattern
+            )
 
     def get_columns_legacy_hardcoded_query(
-            self: "Cursor",
-            catalog: typing.Optional[str] = None,
-            schema_pattern: typing.Optional[str] = None,
-            tablename_pattern: typing.Optional[str] = None,
-            columnname_pattern: typing.Optional[str] = None,
+        self,
+        catalog: str | None = None,
+        schema_pattern: str | None = None,
+        tablename_pattern: str | None = None,
+        columnname_pattern: str | None = None,
     ) -> tuple:
         sql: str = ""
         schema_pattern_type: str = self.__schema_pattern_match(schema_pattern)
@@ -1258,11 +1387,11 @@ class Cursor:
         return columns
 
     def __build_local_schema_columns_query(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        tablename_pattern: typing.Optional[str],
-        columnname_pattern: typing.Optional[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        tablename_pattern: str | None,
+        columnname_pattern: str | None,
     ) -> str:
         sql: str = (
             "SELECT * FROM ( "
@@ -1491,11 +1620,17 @@ class Cursor:
         sql += self._get_catalog_filter_conditions(catalog, True, None)
 
         if schema_pattern is not None and schema_pattern != "":
-            sql += " AND n.nspname LIKE {schema}".format(schema=self.__escape_quotes(schema_pattern))
+            sql += " AND n.nspname LIKE {schema}".format(
+                schema=self.__escape_quotes(schema_pattern)
+            )
         if tablename_pattern is not None and tablename_pattern != "":
-            sql += " AND c.relname LIKE {table}".format(table=self.__escape_quotes(tablename_pattern))
+            sql += " AND c.relname LIKE {table}".format(
+                table=self.__escape_quotes(tablename_pattern)
+            )
         if columnname_pattern is not None and columnname_pattern != "":
-            sql += " AND attname LIKE {column}".format(column=self.__escape_quotes(columnname_pattern))
+            sql += " AND attname LIKE {column}".format(
+                column=self.__escape_quotes(columnname_pattern)
+            )
 
         sql += " ORDER BY TABLE_SCHEM,c.relname,attnum ) "
 
@@ -1682,37 +1817,49 @@ class Cursor:
             " WHERE true "
         )
         if schema_pattern is not None and schema_pattern != "":
-            sql += " AND schemaname LIKE {schema}".format(schema=self.__escape_quotes(schema_pattern))
+            sql += " AND schemaname LIKE {schema}".format(
+                schema=self.__escape_quotes(schema_pattern)
+            )
         if tablename_pattern is not None and tablename_pattern != "":
-            sql += " AND tablename LIKE {table}".format(table=self.__escape_quotes(tablename_pattern))
+            sql += " AND tablename LIKE {table}".format(
+                table=self.__escape_quotes(tablename_pattern)
+            )
         if columnname_pattern is not None and columnname_pattern != "":
-            sql += " AND columnname LIKE {column}".format(column=self.__escape_quotes(columnname_pattern))
+            sql += " AND columnname LIKE {column}".format(
+                column=self.__escape_quotes(columnname_pattern)
+            )
 
         return sql
 
     def __build_universal_schema_columns_query_filters(
-        self: "Cursor",
-        schema_pattern: typing.Optional[str],
-        tablename_pattern: typing.Optional[str],
-        columnname_pattern: typing.Optional[str],
+        self,
+        schema_pattern: str | None,
+        tablename_pattern: str | None,
+        columnname_pattern: str | None,
     ) -> str:
         filter_clause: str = ""
 
         if schema_pattern is not None and schema_pattern != "":
-            filter_clause += " AND schema_name LIKE {schema}".format(schema=self.__escape_quotes(schema_pattern))
+            filter_clause += " AND schema_name LIKE {schema}".format(
+                schema=self.__escape_quotes(schema_pattern)
+            )
         if tablename_pattern is not None and tablename_pattern != "":
-            filter_clause += " AND table_name LIKE {table}".format(table=self.__escape_quotes(tablename_pattern))
+            filter_clause += " AND table_name LIKE {table}".format(
+                table=self.__escape_quotes(tablename_pattern)
+            )
         if columnname_pattern is not None and columnname_pattern != "":
-            filter_clause += " AND COLUMN_NAME LIKE {column}".format(column=self.__escape_quotes(columnname_pattern))
+            filter_clause += " AND COLUMN_NAME LIKE {column}".format(
+                column=self.__escape_quotes(columnname_pattern)
+            )
 
         return filter_clause
 
     def __build_universal_schema_columns_query(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        tablename_pattern: typing.Optional[str],
-        columnname_pattern: typing.Optional[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        tablename_pattern: str | None,
+        columnname_pattern: str | None,
     ) -> str:
         unknown_column_size: str = "2147483647"
         sql: str = (
@@ -1956,13 +2103,12 @@ class Cursor:
         return sql
 
     def __build_universal_all_schema_columns_query(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        tablename_pattern: typing.Optional[str],
-        columnname_pattern: typing.Optional[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        tablename_pattern: str | None,
+        columnname_pattern: str | None,
     ) -> str:
-        unknown_column_size: str = "2147483647"
         sql: str = (
             "SELECT database_name AS TABLE_CAT, "
             " schema_name AS TABLE_SCHEM, "
@@ -2200,11 +2346,11 @@ class Cursor:
         return sql
 
     def __build_external_schema_columns_query(
-        self: "Cursor",
-        catalog: typing.Optional[str],
-        schema_pattern: typing.Optional[str],
-        tablename_pattern: typing.Optional[str],
-        columnname_pattern: typing.Optional[str],
+        self,
+        catalog: str | None,
+        schema_pattern: str | None,
+        tablename_pattern: str | None,
+        columnname_pattern: str | None,
     ) -> str:
         sql: str = (
             "SELECT current_database()::varchar(128) AS TABLE_CAT,"
@@ -2398,17 +2544,23 @@ class Cursor:
         sql += self._get_catalog_filter_conditions(catalog, True, None)
 
         if schema_pattern is not None and schema_pattern != "":
-            sql += " AND schemaname LIKE {schema}".format(schema=self.__escape_quotes(schema_pattern))
+            sql += " AND schemaname LIKE {schema}".format(
+                schema=self.__escape_quotes(schema_pattern)
+            )
         if tablename_pattern is not None and tablename_pattern != "":
-            sql += " AND tablename LIKE {table}".format(table=self.__escape_quotes(tablename_pattern))
+            sql += " AND tablename LIKE {table}".format(
+                table=self.__escape_quotes(tablename_pattern)
+            )
         if columnname_pattern is not None and columnname_pattern != "":
-            sql += " AND columnname LIKE {column}".format(column=self.__escape_quotes(columnname_pattern))
+            sql += " AND columnname LIKE {column}".format(
+                column=self.__escape_quotes(columnname_pattern)
+            )
 
         sql += " ORDER BY table_schem,table_name,ORDINAL_POSITION "
 
         return sql
 
-    def __schema_pattern_match(self: "Cursor", schema_pattern: typing.Optional[str]) -> str:
+    def __schema_pattern_match(self, schema_pattern: str | None) -> str:
         if self._c is None:
             raise InterfaceError("connection is closed")
         if schema_pattern is not None and schema_pattern != "":
@@ -2427,37 +2579,40 @@ class Cursor:
         else:
             return "NO_SCHEMA_UNIVERSAL_QUERY"
 
-    def __sanitize_str(self: "Cursor", s: str) -> str:
+    def __sanitize_str(self, s: str) -> str:
         return re.sub(r"[-;/'\"\n\r ]", "", s)
 
-    def __escape_quotes(self: "Cursor", s: str) -> str:
+    def __escape_quotes(self, s: str) -> str:
         return "'{s}'".format(s=self.__sanitize_str(s))
 
-    def supportSHOWDiscovery(self: "Cursor") -> int:
+    def supportSHOWDiscovery(self) -> int:
         for item in self._c.parameter_statuses:
             if item[0] == b"show_discovery":
                 try:
-                    _logger.debug("Cluster support SHOW discovery version %d", int(item[1].decode()))
+                    _logger.debug(
+                        "Cluster support SHOW discovery version %d",
+                        int(item[1].decode()),
+                    )
                     return int(item[1].decode())
                 except ValueError:
-                    _logger.debug("SHOW support version unclear: %s, will fall back to version 0", item[1].decode())
+                    _logger.debug(
+                        "SHOW support version unclear: %s, will fall back to version 0",
+                        item[1].decode(),
+                    )
                     return 0
         _logger.debug("Cluster doesn't support SHOW. Return version number as 0")
         return 0
 
     @staticmethod
-    def is_empty(string: str) -> bool:
-        if string is not None and len(string) == 0:
-            return True
-        else:
-            return False
+    def is_empty(string: str | None) -> bool:
+        return string is not None and len(string) == 0
 
     def cur_catalog(self) -> str:
         if self._cur_catalog is None:
             sql: str = "select current_database as TABLE_CAT FROM current_database()"
 
             self.execute(sql)
-            catalogs: typing.Tuple = self.fetchall()
+            catalogs: tuple = self.fetchall()
 
             self._cur_catalog = catalogs[0][0]
             _logger.debug("current catalog: %s", self._cur_catalog)

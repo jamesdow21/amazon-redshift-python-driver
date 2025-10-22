@@ -1,8 +1,8 @@
 import logging
 import os
 import socket
-import typing
 from collections import deque
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -10,14 +10,12 @@ from hashlib import md5
 from itertools import count
 from os import getpid
 from struct import pack
-from typing import TYPE_CHECKING
-from warnings import warn
-
-from packaging import version
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Self, cast
 
 from redshift_connector.config import (
-    DEFAULT_PROTOCOL_VERSION,
     DEFAULT_MAX_PREPARED_STATEMENTS,
+    DEFAULT_PROTOCOL_VERSION,
     ClientProtocolVersion,
     DbApiParamstyle,
     _client_encoding,
@@ -34,16 +32,12 @@ from redshift_connector.cursor import Cursor
 from redshift_connector.error import (
     ArrayContentNotHomogenousError,
     ArrayContentNotSupportedError,
-    DatabaseError,
     DataError,
-    Error,
     IntegrityError,
     InterfaceError,
-    InternalError,
     NotSupportedError,
     OperationalError,
     ProgrammingError,
-    Warning,
 )
 from redshift_connector.utils import (
     FC_BINARY,
@@ -78,11 +72,7 @@ from redshift_connector.utils import (
     numeric_in_binary,
     numeric_to_float_binary,
     numeric_to_float_in,
-)
-from redshift_connector.utils import py_types as PY_TYPES
-from redshift_connector.utils import q_pack
-from redshift_connector.utils import redshift_types as REDSHIFT_TYPES
-from redshift_connector.utils import (
+    q_pack,
     text_recv,
     time_in,
     time_recv_binary,
@@ -90,6 +80,8 @@ from redshift_connector.utils import (
     varbytehex_recv,
     walk_array,
 )
+from redshift_connector.utils import py_types as PY_TYPES
+from redshift_connector.utils import redshift_types as REDSHIFT_TYPES
 from redshift_connector.utils.oids import RedshiftOID
 
 if TYPE_CHECKING:
@@ -135,7 +127,7 @@ BINARY: type = bytes
 # in order to be identified by database
 # example: INSERT INTO book (title) VALUES (:title) -> INSERT INTO book (title) VALUES ($1)
 # also return the function: make_args()
-def convert_paramstyle(style: str, query: str) -> typing.Tuple[str, typing.Any]:
+def convert_paramstyle(style: str, query: str) -> tuple[str, Any]:
     # I don't see any way to avoid scanning the query string char by char,
     # so we might as well take that careful approach and create a
     # state-based scanner.  We'll use int variables for the state.
@@ -180,20 +172,33 @@ def convert_paramstyle(style: str, query: str) -> typing.Tuple[str, typing.Any]:
                     state = INSIDE_MC
             elif style == DbApiParamstyle.QMARK.value and c == "?":
                 output_query.append(next(param_idx))
-            elif style == DbApiParamstyle.NUMERIC.value and c == ":" and next_c not in ":=" and prev_c != ":":
+            elif (
+                style == DbApiParamstyle.NUMERIC.value
+                and c == ":"
+                and next_c not in ":="
+                and prev_c != ":"
+            ):
                 # Treat : as beginning of parameter name if and only
                 # if it's the only : around
                 # Needed to properly process type conversions
                 # i.e. sum(x)::float
                 output_query.append("$")
-            elif style == DbApiParamstyle.NAMED.value and c == ":" and next_c not in ":=" and prev_c != ":":
+            elif (
+                style == DbApiParamstyle.NAMED.value
+                and c == ":"
+                and next_c not in ":="
+                and prev_c != ":"
+            ):
                 # Same logic for : as in numeric parameters
                 state = INSIDE_PN
                 placeholders.append("")
             elif style == DbApiParamstyle.PYFORMAT.value and c == "%" and next_c == "(":
                 state = INSIDE_PN
                 placeholders.append("")
-            elif style in (DbApiParamstyle.FORMAT.value, DbApiParamstyle.PYFORMAT.value) and c == "%":
+            elif (
+                style in (DbApiParamstyle.FORMAT.value, DbApiParamstyle.PYFORMAT.value)
+                and c == "%"
+            ):
                 style = DbApiParamstyle.FORMAT.value
                 if in_param_escape:
                     in_param_escape = False
@@ -205,7 +210,9 @@ def convert_paramstyle(style: str, query: str) -> typing.Tuple[str, typing.Any]:
                         state = INSIDE_PN
                         output_query.append(next(param_idx))
                     else:
-                        raise InterfaceError("Only %s and %% are supported in the query.")
+                        raise InterfaceError(
+                            "Only %s and %% are supported in the query."
+                        )
             else:
                 output_query.append(c)
 
@@ -270,7 +277,11 @@ def convert_paramstyle(style: str, query: str) -> typing.Tuple[str, typing.Any]:
 
         prev_c = c
 
-    if style in (DbApiParamstyle.NUMERIC.value, DbApiParamstyle.QMARK.value, DbApiParamstyle.FORMAT.value):
+    if style in (
+        DbApiParamstyle.NUMERIC.value,
+        DbApiParamstyle.QMARK.value,
+        DbApiParamstyle.FORMAT.value,
+    ):
 
         def make_args(vals):
             return vals
@@ -326,7 +337,7 @@ CLOSE: bytes = b"C"
 # then add the 4 bytes to inform the length of rest of message
 # then add the real data we want to send
 def create_message(code: bytes, data: bytes = b"") -> bytes:
-    return code + typing.cast(bytes, i_pack(len(data) + 4)) + data
+    return code + cast(bytes, i_pack(len(data) + 4)) + data
 
 
 FLUSH_MSG: bytes = create_message(FLUSH)
@@ -358,32 +369,26 @@ IDLE: bytes = b"I"
 IDLE_IN_TRANSACTION: bytes = b"T"
 IDLE_IN_FAILED_TRANSACTION: bytes = b"E"
 
-arr_trans: typing.Mapping[int, typing.Optional[str]] = dict(zip(map(ord, "[] 'u"), ["{", "}", None, None, None]))
+arr_trans: Mapping[int, str | None] = dict(
+    zip(map(ord, "[] 'u"), ["{", "}", None, None, None])
+)
+
 
 class Connection:
-    # DBAPI Extension: supply exceptions as attributes on the connection
-    Warning = property(lambda self: self._getError(Warning))
-    Error = property(lambda self: self._getError(Error))
-    InterfaceError = property(lambda self: self._getError(InterfaceError))
-    DatabaseError = property(lambda self: self._getError(DatabaseError))
-    OperationalError = property(lambda self: self._getError(OperationalError))
-    IntegrityError = property(lambda self: self._getError(IntegrityError))
-    InternalError = property(lambda self: self._getError(InternalError))
-    ProgrammingError = property(lambda self: self._getError(ProgrammingError))
-    NotSupportedError = property(lambda self: self._getError(NotSupportedError))
-
-    def __enter__(self: "Connection") -> "Connection":
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self: "Connection", exc_type, exc_value, traceback) -> None:
+    def __exit__(
+        self,
+        exc_type: Exception,
+        exc_value: type[Exception],
+        traceback: TracebackType,
+        /,
+    ) -> None:
         self.close()
 
-    def _getError(self: "Connection", error):
-        warn("DB-API extension connection.%s used" % error.__name__, stacklevel=3)
-        return error
-
     @property
-    def client_os_version(self: "Connection") -> str:
+    def client_os_version(self) -> str:
         from platform import platform as CLIENT_PLATFORM
 
         try:
@@ -393,7 +398,9 @@ class Connection:
         return os_version
 
     @staticmethod
-    def __get_host_address_info(host: str, port: int):
+    def __get_host_address_info(
+        host: str, port: int
+    ) -> tuple[str, int] | tuple[str, int, int, int] | tuple[int, bytes]:
         """
         Returns IPv4 address and port given a host name and port
         """
@@ -402,7 +409,9 @@ class Connection:
         _logger.debug("getaddrinfo response %s", response)
 
         if not response:
-            raise InterfaceError("Unable to determine ip for host %s port %s", host, port)
+            raise InterfaceError(
+                "Unable to determine ip for host %s port %s", host, port
+            )
 
         return response[0][4]
 
@@ -428,16 +437,16 @@ class Connection:
         client_protocol_version: int = DEFAULT_PROTOCOL_VERSION,
         database_metadata_current_db_only: bool = True,
         numeric_to_float: bool = False,
-    ):
+    ) -> None:
         """
         Creates a :class:`Connection` to an Amazon Redshift cluster. For more information on establishing a connection to an Amazon Redshift cluster using `federated API access <https://aws.amazon.com/blogs/big-data/federated-api-access-to-amazon-redshift-using-an-amazon-redshift-connector-for-python/>`_ see our examples page.
         This is the underlying :class:`Connection` constructor called from :func:`redshift_connector.connect`.
 
         Parameters
         ----------
-        user : str
+        user : str | bytes
             The username to use for authentication with the Amazon Redshift cluster.
-        password : str
+        password : str | bytes
             The password to use for authentication with the Amazon Redshift cluster.
         database : str
             The name of the database instance to connect to.
@@ -445,26 +454,26 @@ class Connection:
             The hostname of the Amazon Redshift cluster.
         port : int
             The port number of the Amazon Redshift cluster. Default value is 5439.
-        source_address : Optional[str]
-        unix_sock : Optional[str]
+        source_address : str | None
+        unix_sock : str | None
         ssl : bool
             Is SSL enabled. Default value is ``True``. SSL must be enabled when authenticating using IAM.
         sslmode : str
             The security of the connection to the Amazon Redshift cluster. 'verify-ca' and 'verify-full' are supported.
-        timeout : Optional[int]
+        timeout : int | None
             The number of seconds before the connection to the server will timeout. By default there is no timeout.
         max_prepared_statements : int
-        tcp_keepalive : Optional[bool]
+        tcp_keepalive : bool | None
             A boolean specifying whether the driver uses TCP keepalives to prevent connections from timing out. Defaults to ``True``.
-        tcp_keepalive_idle : Optional[int]
+        tcp_keepalive_idle : int | None
             Time (in seconds) before sending TCP keepalive probes on an idle connection.  Defaults to None (system default).
-        tcp_keepalive_interval : Optional[int]
+        tcp_keepalive_interval : int | None
             Time (in seconds) between individual TCP keepalive probes.  Defaults to None (system default).
-        tcp_keepalive_count : Optional[int]
+        tcp_keepalive_count : int | None
             Maximum number of TCP keepalive probes to send before dropping the connection if no response is received.  Defaults to None (system default).
-        application_name : Optional[str]
+        application_name : str | None
             Sets the application name. The default value is None.
-        replication : Optional[str]
+        replication : str | None
             Used to run in `streaming replication mode <https://www.postgresql.org/docs/12/protocol-replication.html>`_.
         client_protocol_version : int
             The requested server protocol version. The default value is 1 representing `EXTENDED_RESULT_METADATA`. If the requested server protocol cannot be satisfied, a warning will be displayed to the user.
@@ -476,7 +485,7 @@ class Connection:
         self.merge_socket_read = True
 
         _client_encoding = "utf8"
-        self._commands_with_count: typing.Tuple[bytes, ...] = (
+        self._commands_with_count: tuple[bytes, ...] = (
             b"INSERT",
             b"DELETE",
             b"UPDATE",
@@ -488,13 +497,17 @@ class Connection:
         self.notifications: deque = deque(maxlen=100)
         self.notices: deque = deque(maxlen=100)
         self.parameter_statuses: deque = deque(maxlen=100)
-        self.max_prepared_statements: int = int(self.get_max_prepared_statement(max_prepared_statements))
+        self.max_prepared_statements: int = int(
+            self.get_max_prepared_statement(max_prepared_statements)
+        )
         self._run_cursor: Cursor = Cursor(self, paramstyle=DbApiParamstyle.NAMED.value)
         self._client_protocol_version: int = client_protocol_version
         self._database = database
         self.py_types = deepcopy(PY_TYPES)
         self.redshift_types = deepcopy(REDSHIFT_TYPES)
-        self._database_metadata_current_db_only: bool = database_metadata_current_db_only
+        self._database_metadata_current_db_only: bool = (
+            database_metadata_current_db_only
+        )
         self.numeric_to_float: bool = numeric_to_float
 
         # based on _client_protocol_version value, we must use different conversion functions
@@ -538,7 +551,7 @@ class Connection:
         _logger.debug(init_params)
         _logger.debug(make_divider_block())
 
-        parsed_init_params: dict[str, bytes] = {} 
+        parsed_init_params: dict[str, bytes] = {}
         for k, v in init_params.items():
             if v is None:
                 continue
@@ -549,8 +562,9 @@ class Connection:
             elif isinstance(v, bytearray):
                 parsed_init_params[k] = bytes(v)
             else:
-                raise InterfaceError("The parameter " + k + " can't be of type " + str(type(v)) + ".")
-
+                raise InterfaceError(
+                    "The parameter " + k + " can't be of type " + str(type(v)) + "."
+                )
 
         self.user = parsed_init_params["user"]
 
@@ -562,21 +576,23 @@ class Connection:
         self.autocommit: bool = False
         self._xid = None
 
-        self._caches: typing.Dict = {}
+        self._caches: dict = {}
 
         # Create the TCP/Ip socket and connect to specific database
         # if there already has a socket, it will not create new connection when run connect again
         try:
             if unix_sock is None and host is not None:
                 _logger.debug("creating tcp/ip socket")
-                self._usock: typing.Union[socket.socket, "SSLSocket"] = socket.socket(
+                self._usock: socket.socket | SSLSocket = socket.socket(
                     socket.AF_INET, socket.SOCK_STREAM
                 )
                 if source_address is not None:
                     self._usock.bind((source_address, 0))
             elif unix_sock is not None:
                 if not hasattr(socket, "AF_UNIX"):
-                    raise InterfaceError("attempt to connect to unix socket on unsupported platform")
+                    raise InterfaceError(
+                        "attempt to connect to unix socket on unsupported platform"
+                    )
                 _logger.debug("creating af_unix socket")
                 self._usock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             else:
@@ -586,8 +602,12 @@ class Connection:
                 self._usock.settimeout(timeout)
 
             if unix_sock is None and host is not None:
-                hostport: typing.Tuple[str, int] = Connection.__get_host_address_info(host, port)
-                _logger.debug("Attempting to create connection socket with address %s", hostport)
+                hostport: tuple[str, int] = Connection.__get_host_address_info(
+                    host, port
+                )
+                _logger.debug(
+                    "Attempting to create connection socket with address %s", hostport
+                )
                 self._usock.connect(hostport)
             elif unix_sock is not None:
                 _logger.debug("connecting to socket with unix socket")
@@ -604,14 +624,22 @@ class Connection:
 
                     path = os.path.abspath(__file__)
                     if os.name == "nt":
-                        path = "\\".join(path.split("\\")[:-1]) + "\\files\\redshift-ca-bundle.crt"
+                        path = (
+                            "\\".join(path.split("\\")[:-1])
+                            + "\\files\\redshift-ca-bundle.crt"
+                        )
                     else:
-                        path = "/".join(path.split("/")[:-1]) + "/files/redshift-ca-bundle.crt"
+                        path = (
+                            "/".join(path.split("/")[:-1])
+                            + "/files/redshift-ca-bundle.crt"
+                        )
 
                     ssl_context: SSLContext = SSLContext()
                     ssl_context.verify_mode = CERT_REQUIRED
                     ssl_context.load_default_certs()
-                    _logger.debug("try to load Redshift CA certs from location %s", path)
+                    _logger.debug(
+                        "try to load Redshift CA certs from location %s", path
+                    )
                     ssl_context.load_verify_locations(path)
 
                     # Int32(8) - Message length, including self.
@@ -620,22 +648,32 @@ class Connection:
                     self._usock.sendall(ii_pack(8, 80877103))
                     resp: bytes = self._usock.recv(1)
                     if resp != b"S":
-                        _logger.debug("Server response code when attempting to establish ssl connection: $s", resp)
+                        _logger.debug(
+                            "Server response code when attempting to establish ssl connection: $s",
+                            resp,
+                        )
                         raise InterfaceError("Server refuses SSL")
 
                     if sslmode == "verify-ca":
                         _logger.debug("applying sslmode=%s to socket", sslmode)
                         self._usock = ssl_context.wrap_socket(self._usock)
                     elif sslmode == "verify-full":
-                        _logger.debug("applying sslmode=%s to socket and force check_hostname", sslmode)
+                        _logger.debug(
+                            "applying sslmode=%s to socket and force check_hostname",
+                            sslmode,
+                        )
                         ssl_context.check_hostname = True
-                        self._usock = ssl_context.wrap_socket(self._usock, server_hostname=host)
+                        self._usock = ssl_context.wrap_socket(
+                            self._usock, server_hostname=host
+                        )
                     else:
                         _logger.debug("unknown sslmode=%s is ignored", sslmode)
                     _logger.debug("Socket SSL details: %s", self._usock.cipher())  # type: ignore
 
                 except ImportError:
-                    raise InterfaceError("SSL required but ssl module not available in this Python installation")
+                    raise InterfaceError(
+                        "SSL required but ssl module not available in this Python installation"
+                    )
 
             self._sock = self._usock.makefile(mode="rwb")
             if tcp_keepalive:
@@ -645,25 +683,37 @@ class Connection:
                 # Set TCP keepalive parameters if supported by platform and values are defined
                 if tcp_keepalive_idle is not None:
                     # Mac OS X uses TCP_KEEPALIVE instead of TCP_KEEPIDLE
-                    if hasattr(socket, 'TCP_KEEPIDLE'):
-                        self._usock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, tcp_keepalive_idle)
+                    if hasattr(socket, "TCP_KEEPIDLE"):
+                        self._usock.setsockopt(
+                            socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, tcp_keepalive_idle
+                        )
                         _logger.debug(f"Set TCP_KEEPIDLE to {tcp_keepalive_idle}")
-                    elif hasattr(socket, 'TCP_KEEPALIVE'):  # macOS/BSD
-                        self._usock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPALIVE, tcp_keepalive_idle)
+                    elif hasattr(socket, "TCP_KEEPALIVE"):  # macOS/BSD
+                        self._usock.setsockopt(
+                            socket.IPPROTO_TCP, socket.TCP_KEEPALIVE, tcp_keepalive_idle
+                        )
                         _logger.debug(f"Set TCP_KEEPALIVE to {tcp_keepalive_idle}")
                     else:
-                        _logger.warning("Neither TCP_KEEPIDLE nor TCP_KEEPALIVE supported on this platform")
+                        _logger.warning(
+                            "Neither TCP_KEEPIDLE nor TCP_KEEPALIVE supported on this platform"
+                        )
 
                 if tcp_keepalive_interval is not None:
-                    if hasattr(socket, 'TCP_KEEPINTVL'):
-                        self._usock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, tcp_keepalive_interval)
+                    if hasattr(socket, "TCP_KEEPINTVL"):
+                        self._usock.setsockopt(
+                            socket.IPPROTO_TCP,
+                            socket.TCP_KEEPINTVL,
+                            tcp_keepalive_interval,
+                        )
                         _logger.debug(f"Set TCP_KEEPINTVL to {tcp_keepalive_interval}")
                     else:
                         _logger.warning("TCP_KEEPINTVL not supported on this platform")
 
                 if tcp_keepalive_count is not None:
-                    if hasattr(socket, 'TCP_KEEPCNT'):
-                        self._usock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, tcp_keepalive_count)
+                    if hasattr(socket, "TCP_KEEPCNT"):
+                        self._usock.setsockopt(
+                            socket.IPPROTO_TCP, socket.TCP_KEEPCNT, tcp_keepalive_count
+                        )
                         _logger.debug(f"Set TCP_KEEPCNT to {tcp_keepalive_count}")
                     else:
                         _logger.warning("TCP_KEEPCNT not supported on this platform")
@@ -679,12 +729,12 @@ class Connection:
                 pass
             self._usock.close()
             raise InterfaceError("communication error", e)
-        self._flush: typing.Callable = self._sock.flush
-        self._read: typing.Callable = self._sock.read
-        self._write: typing.Callable = self._sock.write
-        self._backend_key_data: typing.Optional[bytes] = None
+        self._flush: Callable = self._sock.flush
+        self._read: Callable = self._sock.read
+        self._write: Callable = self._sock.write
+        self._backend_key_data: bytes | None = None
 
-        self.inspect_funcs: typing.Dict[type, typing.Callable] = {
+        self.inspect_funcs: dict[type, Callable] = {
             datetime: self.inspect_datetime,
             list: self.array_inspect,
             tuple: self.array_inspect,
@@ -693,7 +743,7 @@ class Connection:
 
         # it's a dictionary whose key is type of message,
         # value is the corresponding function to process message
-        self.message_types: typing.Dict[bytes, typing.Callable] = {
+        self.message_types: dict[bytes, Callable] = {
             NOTICE_RESPONSE: self.handle_NOTICE_RESPONSE,
             AUTHENTICATION_REQUEST: self.handle_AUTHENTICATION_REQUEST,
             PARAMETER_STATUS: self.handle_PARAMETER_STATUS,
@@ -725,12 +775,12 @@ class Connection:
 
         # Conduct start-up communication with database
         # Message's first part is the protocol version - Int32(196608)
-        protocol: int = 196608
-        val: bytearray = bytearray(i_pack(protocol))
+        protocol = 196608
+        val = bytearray(i_pack(protocol))
 
         # Message include parameters name and value (user, database, application_name, replication)
         for k, v in parsed_init_params.items():
-            val.extend(k.encode("ascii") + NULL_BYTE +  v + NULL_BYTE)
+            val.extend(k.encode("ascii") + NULL_BYTE + v + NULL_BYTE)
         val.append(0)
 
         _logger.debug("Sending start-up parameters to BE")
@@ -740,9 +790,9 @@ class Connection:
         self._write(val)
         self._flush()
 
-        self._cursor= self.cursor()
+        self._cursor = self.cursor()
 
-        code = None
+        code: bytes | None = None
         self.error: Exception | None = None
         _logger.debug("Awaiting BE response to start-up parameters")
         # When driver send the start-up message to database, DB will respond multi messages to driver
@@ -770,7 +820,9 @@ class Connection:
             _logger.debug("Wire message from BE Code=%s", code)
             self.message_types[code](self._read(data_len - 4), None)
         if self.error is not None:
-            _logger.debug("Error occurred during start up communication: %s", self.error)
+            _logger.debug(
+                "Error occurred during start up communication: %s", self.error
+            )
             raise self.error
 
         # if we didn't receive a server_protocol_version from the server, default to
@@ -778,7 +830,11 @@ class Connection:
         # being out of date
         if (
             self._client_protocol_version > ClientProtocolVersion.BASE_SERVER
-            and (b"server_protocol_version", str(self._client_protocol_version).encode()) not in self.parameter_statuses
+            and (
+                b"server_protocol_version",
+                str(self._client_protocol_version).encode(),
+            )
+            not in self.parameter_statuses
         ):
             _logger.debug("Server_protocol_version not received from server")
             self._client_protocol_version = ClientProtocolVersion.BASE_SERVER
@@ -787,52 +843,115 @@ class Connection:
         self.in_transaction = False
         _logger.debug("Connection.__init__ completed")
 
-    def _enable_protocol_based_conversion_funcs(self: "Connection"):
+    def _enable_protocol_based_conversion_funcs(self):
         if self._client_protocol_version >= ClientProtocolVersion.BINARY.value:
             _logger.debug("Enabling binary protocol data conversion functions")
             self.redshift_types[RedshiftOID.NUMERIC] = (FC_BINARY, numeric_in_binary)
             self.redshift_types[RedshiftOID.DATE] = (FC_BINARY, date_recv_binary)
-            self.redshift_types[RedshiftOID.GEOGRAPHY] = (FC_BINARY, geographyhex_recv)  # GEOGRAPHY
+            self.redshift_types[RedshiftOID.GEOGRAPHY] = (
+                FC_BINARY,
+                geographyhex_recv,
+            )  # GEOGRAPHY
             self.redshift_types[RedshiftOID.TIME] = (FC_BINARY, time_recv_binary)
             self.redshift_types[RedshiftOID.TIMETZ] = (FC_BINARY, timetz_recv_binary)
-            self.redshift_types[RedshiftOID.CHAR_ARRAY] = (FC_BINARY, array_recv_binary)  # CHAR[]
-            self.redshift_types[RedshiftOID.SMALLINT_ARRAY] = (FC_BINARY, array_recv_binary)  # INT2[]
-            self.redshift_types[RedshiftOID.INTEGER_ARRAY] = (FC_BINARY, array_recv_binary)  # INT4[]
-            self.redshift_types[RedshiftOID.TEXT_ARRAY] = (FC_BINARY, array_recv_binary)  # TEXT[]
-            self.redshift_types[RedshiftOID.VARCHAR_ARRAY] = (FC_BINARY, array_recv_binary)  # VARCHAR[]
-            self.redshift_types[RedshiftOID.REAL_ARRAY] = (FC_BINARY, array_recv_binary)  # FLOAT4[]
-            self.redshift_types[RedshiftOID.OID_ARRAY] = (FC_BINARY, array_recv_binary)  # OID[]
-            self.redshift_types[RedshiftOID.ACLITEM_ARRAY] = (FC_BINARY, array_recv_binary)  # ACLITEM[]
+            self.redshift_types[RedshiftOID.CHAR_ARRAY] = (
+                FC_BINARY,
+                array_recv_binary,
+            )  # CHAR[]
+            self.redshift_types[RedshiftOID.SMALLINT_ARRAY] = (
+                FC_BINARY,
+                array_recv_binary,
+            )  # INT2[]
+            self.redshift_types[RedshiftOID.INTEGER_ARRAY] = (
+                FC_BINARY,
+                array_recv_binary,
+            )  # INT4[]
+            self.redshift_types[RedshiftOID.TEXT_ARRAY] = (
+                FC_BINARY,
+                array_recv_binary,
+            )  # TEXT[]
+            self.redshift_types[RedshiftOID.VARCHAR_ARRAY] = (
+                FC_BINARY,
+                array_recv_binary,
+            )  # VARCHAR[]
+            self.redshift_types[RedshiftOID.REAL_ARRAY] = (
+                FC_BINARY,
+                array_recv_binary,
+            )  # FLOAT4[]
+            self.redshift_types[RedshiftOID.OID_ARRAY] = (
+                FC_BINARY,
+                array_recv_binary,
+            )  # OID[]
+            self.redshift_types[RedshiftOID.ACLITEM_ARRAY] = (
+                FC_BINARY,
+                array_recv_binary,
+            )  # ACLITEM[]
             self.redshift_types[RedshiftOID.VARBYTE] = (FC_TEXT, text_recv)  # VARBYTE
 
             if self.numeric_to_float:
                 _logger.debug("Enabling numeric to float binary conversion function")
-                self.redshift_types[RedshiftOID.NUMERIC] = (FC_BINARY, numeric_to_float_binary)
+                self.redshift_types[RedshiftOID.NUMERIC] = (
+                    FC_BINARY,
+                    numeric_to_float_binary,
+                )
 
         else:  # text protocol
             _logger.debug("Enabling text protocol data conversion functions")
             self.redshift_types[RedshiftOID.NUMERIC] = (FC_TEXT, numeric_in)
             self.redshift_types[RedshiftOID.TIME] = (FC_TEXT, time_in)
             self.redshift_types[RedshiftOID.DATE] = (FC_TEXT, date_in)
-            self.redshift_types[RedshiftOID.GEOGRAPHY] = (FC_TEXT, text_recv)  # GEOGRAPHY
+            self.redshift_types[RedshiftOID.GEOGRAPHY] = (
+                FC_TEXT,
+                text_recv,
+            )  # GEOGRAPHY
             self.redshift_types[RedshiftOID.TIMETZ] = (FC_BINARY, timetz_recv_binary)
-            self.redshift_types[RedshiftOID.CHAR_ARRAY] = (FC_TEXT, array_recv_text)  # CHAR[]
-            self.redshift_types[RedshiftOID.SMALLINT_ARRAY] = (FC_TEXT, int_array_recv)  # INT2[]
-            self.redshift_types[RedshiftOID.INTEGER_ARRAY] = (FC_TEXT, int_array_recv)  # INT4[]
-            self.redshift_types[RedshiftOID.TEXT_ARRAY] = (FC_TEXT, array_recv_text)  # TEXT[]
-            self.redshift_types[RedshiftOID.VARCHAR_ARRAY] = (FC_TEXT, array_recv_text)  # VARCHAR[]
-            self.redshift_types[RedshiftOID.REAL_ARRAY] = (FC_TEXT, float_array_recv)  # FLOAT4[]
-            self.redshift_types[RedshiftOID.OID_ARRAY] = (FC_TEXT, int_array_recv)  # OID[]
-            self.redshift_types[RedshiftOID.ACLITEM_ARRAY] = (FC_TEXT, array_recv_text)  # ACLITEM[]
-            self.redshift_types[RedshiftOID.VARBYTE] = (FC_TEXT, varbytehex_recv)  # VARBYTE
+            self.redshift_types[RedshiftOID.CHAR_ARRAY] = (
+                FC_TEXT,
+                array_recv_text,
+            )  # CHAR[]
+            self.redshift_types[RedshiftOID.SMALLINT_ARRAY] = (
+                FC_TEXT,
+                int_array_recv,
+            )  # INT2[]
+            self.redshift_types[RedshiftOID.INTEGER_ARRAY] = (
+                FC_TEXT,
+                int_array_recv,
+            )  # INT4[]
+            self.redshift_types[RedshiftOID.TEXT_ARRAY] = (
+                FC_TEXT,
+                array_recv_text,
+            )  # TEXT[]
+            self.redshift_types[RedshiftOID.VARCHAR_ARRAY] = (
+                FC_TEXT,
+                array_recv_text,
+            )  # VARCHAR[]
+            self.redshift_types[RedshiftOID.REAL_ARRAY] = (
+                FC_TEXT,
+                float_array_recv,
+            )  # FLOAT4[]
+            self.redshift_types[RedshiftOID.OID_ARRAY] = (
+                FC_TEXT,
+                int_array_recv,
+            )  # OID[]
+            self.redshift_types[RedshiftOID.ACLITEM_ARRAY] = (
+                FC_TEXT,
+                array_recv_text,
+            )  # ACLITEM[]
+            self.redshift_types[RedshiftOID.VARBYTE] = (
+                FC_TEXT,
+                varbytehex_recv,
+            )  # VARBYTE
 
             if self.numeric_to_float:
                 _logger.debug("Enabling numeric to float text conversion function")
-                self.redshift_types[RedshiftOID.NUMERIC] = (FC_TEXT, numeric_to_float_in)
+                self.redshift_types[RedshiftOID.NUMERIC] = (
+                    FC_TEXT,
+                    numeric_to_float_in,
+                )
         _logger.debug("connection.redshift_types=%s", str(self.redshift_types))
 
     @property
-    def _is_multi_databases_catalog_enable_in_server(self: "Connection") -> bool:
+    def _is_multi_databases_catalog_enable_in_server(self) -> bool:
         if (b"datashare_enabled", str("on").encode()) in self.parameter_statuses:
             return True
         else:
@@ -840,7 +959,7 @@ class Connection:
             return False
 
     @property
-    def _is_cross_datasharing_enable_in_server(self: "Connection") -> bool:
+    def _is_cross_datasharing_enable_in_server(self) -> bool:
         """
         Returns True if cross datasharing is enabled in the server. Returns False if disabled or not received.
         :return:
@@ -876,9 +995,12 @@ class Connection:
             return False
 
         else:
-            return self._database_metadata_current_db_only or not self._is_multi_databases_catalog_enable_in_server
+            return (
+                self._database_metadata_current_db_only
+                or not self._is_multi_databases_catalog_enable_in_server
+            )
 
-    def handle_ERROR_RESPONSE(self: "Connection", data, ps):
+    def handle_ERROR_RESPONSE(self, data, ps):
         """
         Handler for ErrorResponse message received via Amazon Redshift wire protocol, represented by b'E' code.
 
@@ -901,15 +1023,17 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
         -------
         None:None
         """
-        msg: typing.Dict[str, str] = dict(
-            (s[:1].decode(_client_encoding), s[1:].decode(_client_encoding)) for s in data.split(NULL_BYTE) if s != b""
+        msg: dict[str, str] = dict(
+            (s[:1].decode(_client_encoding), s[1:].decode(_client_encoding))
+            for s in data.split(NULL_BYTE)
+            if s != b""
         )
         _logger.debug("ErrorResponse received from BE: %s", msg)
         response_code: str = msg[RESPONSE_CODE]
@@ -922,7 +1046,7 @@ class Connection:
 
         self.error = cls(msg)
 
-    def handle_EMPTY_QUERY_RESPONSE(self: "Connection", data, ps):
+    def handle_EMPTY_QUERY_RESPONSE(self, data, ps):
         """
         Handler for EmptyQueryResponse message received via Amazon Redshift wire protocol, represented by b'I' code.
 
@@ -937,7 +1061,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -947,7 +1071,7 @@ class Connection:
         _logger.debug("EmptyQueryResponse received from BE")
         self.error = ProgrammingError("query was empty")
 
-    def handle_CLOSE_COMPLETE(self: "Connection", data, ps):
+    def handle_CLOSE_COMPLETE(self, data, ps):
         """
         Handler for CloseComplete message received via Amazon Redshift wire protocol, represented by b'3' code. Currently a
         no-op.
@@ -963,7 +1087,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -972,7 +1096,7 @@ class Connection:
         """
         _logger.debug("CloseComplete received from BE")
 
-    def handle_PARSE_COMPLETE(self: "Connection", data, ps):
+    def handle_PARSE_COMPLETE(self, data, ps):
         """
         Handler for ParseComplete message received via Amazon Redshift wire protocol, represented by b'1' code. Currently a
         no-op.
@@ -988,7 +1112,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -997,7 +1121,7 @@ class Connection:
         """
         _logger.debug("ParseComplete received from BE")
 
-    def handle_BIND_COMPLETE(self: "Connection", data, ps):
+    def handle_BIND_COMPLETE(self, data, ps):
         """
         Handler for BindComplete message received via Amazon Redshift wire protocol, represented by b'2' code. Currently a
         no-op.
@@ -1013,7 +1137,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -1022,7 +1146,7 @@ class Connection:
         """
         _logger.debug("BindComplete received from BE")
 
-    def handle_PORTAL_SUSPENDED(self: "Connection", data, cursor: Cursor):
+    def handle_PORTAL_SUSPENDED(self, data, cursor: Cursor):
         """
         Handler for PortalSuspend message received via Amazon Redshift wire protocol, represented by b's' code. Currently a
         no-op.
@@ -1047,7 +1171,7 @@ class Connection:
         """
         _logger.debug("PortalSuspend received from BE")
 
-    def handle_PARAMETER_DESCRIPTION(self: "Connection", data, ps):
+    def handle_PARAMETER_DESCRIPTION(self, data, ps):
         """
         Handler for ParameterDescription message received via Amazon Redshift wire protocol, represented by b't' code.
 
@@ -1070,7 +1194,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -1084,7 +1208,7 @@ class Connection:
         # type_oids = unpack_from("!" + "i" * count, data, 2)
         _logger.debug("ParameterDescription received from BE")
 
-    def handle_COPY_DONE(self: "Connection", data, ps):
+    def handle_COPY_DONE(self, data, ps):
         """
         Handler for CopyDone message received via Amazon Redshift wire protocol, represented by b'c' code.
 
@@ -1099,7 +1223,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -1109,7 +1233,7 @@ class Connection:
         _logger.debug("CopyDone received from BE")
         self._copy_done = True
 
-    def handle_COPY_OUT_RESPONSE(self: "Connection", data, ps):
+    def handle_COPY_OUT_RESPONSE(self, data, ps):
         """
         Handler for CopyOutResponse message received via Amazon Redshift wire protocol, represented by b'H' code.
 
@@ -1133,7 +1257,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -1145,9 +1269,11 @@ class Connection:
         _logger.debug("isbinary=%s num_cols=%s", is_binary, num_cols)
         # column_formats = unpack_from('!' + 'h' * num_cols, data, 3)
         if ps.stream is None:
-            raise InterfaceError("An output stream is required for the COPY OUT response.")
+            raise InterfaceError(
+                "An output stream is required for the COPY OUT response."
+            )
 
-    def handle_COPY_DATA(self: "Connection", data, ps) -> None:
+    def handle_COPY_DATA(self, data, ps) -> None:
         """
         Handler for CopyData message received via Amazon Redshift wire protocol, represented by b'd' code.
 
@@ -1165,7 +1291,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -1175,7 +1301,7 @@ class Connection:
         _logger.debug("CopyData received from BE")
         ps.stream.write(data)
 
-    def handle_COPY_IN_RESPONSE(self: "Connection", data, ps):
+    def handle_COPY_IN_RESPONSE(self, data, ps):
         """
         Handler for CopyInResponse message received via Amazon Redshift wire protocol, represented by b'G' code.
 
@@ -1199,7 +1325,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -1213,7 +1339,9 @@ class Connection:
         _logger.debug("isbinary=%s num_cols=%s", (is_binary, num_cols))
         # column_formats = unpack_from('!' + 'h' * num_cols, data, 3)
         if ps.stream is None:
-            raise InterfaceError("An input stream is required for the COPY IN response.")
+            raise InterfaceError(
+                "An input stream is required for the COPY IN response."
+            )
 
         bffr: bytearray = bytearray(8192)
         while True:
@@ -1233,7 +1361,7 @@ class Connection:
         self._write(SYNC_MSG)
         self._flush()
 
-    def handle_NOTIFICATION_RESPONSE(self: "Connection", data, ps):
+    def handle_NOTIFICATION_RESPONSE(self, data, ps):
         """
         Handler for NotificationResponse message received via Amazon Redshift wire protocol, represented by
         b'A' code. A message sent if this connection receives a NOTIFY that it was listening for.
@@ -1258,7 +1386,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -1279,7 +1407,7 @@ class Connection:
 
         self.notifications.append((backend_pid, condition))
 
-    def cursor(self: "Connection") -> Cursor:
+    def cursor(self) -> Cursor:
         """Creates a :class:`Cursor` object bound to this
         connection.
 
@@ -1293,10 +1421,10 @@ class Connection:
         return Cursor(self)
 
     @property
-    def description(self: "Connection") -> typing.Optional[typing.List]:
+    def description(self) -> list:
         return self._run_cursor._getDescription()
 
-    def run(self: "Connection", sql, stream=None, **params) -> typing.Tuple[typing.Any, ...]:
+    def run(self, sql, stream=None, **params) -> tuple[Any, ...]:
         """
         Executes an sql statement, and returns the results as a `tuple`.
 
@@ -1307,7 +1435,7 @@ class Connection:
         self._run_cursor.execute(sql, params, stream=stream)
         return tuple(self._run_cursor._cached_rows)
 
-    def commit(self: "Connection") -> None:
+    def commit(self) -> None:
         """Commits the current database transaction.
 
         This function is part of the `DBAPI 2.0 specification
@@ -1320,7 +1448,7 @@ class Connection:
         _logger.debug("Connection.commit()")
         self.execute(self._cursor, "commit", None)
 
-    def rollback(self: "Connection") -> None:
+    def rollback(self) -> None:
         """Rolls back the current database transaction.
 
         This function is part of the `DBAPI 2.0 specification
@@ -1336,7 +1464,7 @@ class Connection:
             return
         self.execute(self._cursor, "rollback", None)
 
-    def close(self: "Connection") -> None:
+    def close(self) -> None:
         """Closes the database connection.
 
         This function is part of the `DBAPI 2.0 specification
@@ -1365,7 +1493,7 @@ class Connection:
             self._usock.close()
             self._sock = None  # type: ignore
 
-    def handle_AUTHENTICATION_REQUEST(self: "Connection", data: bytes, cursor: Cursor) -> None:
+    def handle_AUTHENTICATION_REQUEST(self, data: bytes, cursor: Cursor) -> None:
         """
         Handler for AuthenticationRequest message received via Amazon Redshift wire protocol, represented by
         b'R' code.
@@ -1410,7 +1538,9 @@ class Connection:
         elif auth_code == 3:
             _logger.debug("BE requested cleartext password authentication")
             if self.password is None:
-                raise InterfaceError("server requesting password authentication, but no password was provided")
+                raise InterfaceError(
+                    "server requesting password authentication, but no password was provided"
+                )
             _logger.debug("Sending cleartext password to BE")
             self._send_message(PASSWORD, self.password + NULL_BYTE)
             self._flush()
@@ -1425,7 +1555,9 @@ class Connection:
             _logger.debug("BE requested MD5 hashed password authentication")
             salt: bytes = b"".join(cccc_unpack(data, 4))
             if self.password is None:
-                raise InterfaceError("server requesting MD5 password authentication, but no password was provided")
+                raise InterfaceError(
+                    "server requesting MD5 password authentication, but no password was provided"
+                )
             pwd: bytes = b"md5" + md5(
                 md5(self.password + self.user).hexdigest().encode("ascii") + salt
             ).hexdigest().encode("ascii")
@@ -1441,7 +1573,7 @@ class Connection:
 
             offset: int = 4
             algo: int = i_unpack(data, offset)[0]
-            algo_names: typing.Tuple[str] = ("SHA256",)
+            algo_names: tuple[str] = ("SHA256",)
             offset += 4
 
             salt_len: int = i_unpack(data, offset)[0]
@@ -1456,7 +1588,13 @@ class Connection:
             server_nonce: bytes = data[offset : offset + server_nonce_len]
             offset += server_nonce_len
 
-            ms_since_epoch = int((datetime.now(timezone.utc) - datetime.fromtimestamp(0, tz=timezone.utc)).total_seconds() * 1000)
+            ms_since_epoch = int(
+                (
+                    datetime.now(timezone.utc)
+                    - datetime.fromtimestamp(0, tz=timezone.utc)
+                ).total_seconds()
+                * 1000
+            )
             client_nonce = str(ms_since_epoch).encode("utf-8")
 
             _logger.debug("handle_AUTHENTICATION_REQUEST: AUTH_REQ_DIGEST")
@@ -1468,7 +1606,11 @@ class Connection:
                 )
 
             if algo > len(algo_names):
-                _logger.debug("Unsupported algorithm %s requested. Driver supports algorithms <= %s", algo, algo_names)
+                _logger.debug(
+                    "Unsupported algorithm %s requested. Driver supports algorithms <= %s",
+                    algo,
+                    algo_names,
+                )
                 raise InterfaceError(
                     "The server requested password-based authentication, "
                     "but requested algorithm {} is not supported.".format(algo)
@@ -1478,7 +1620,7 @@ class Connection:
 
             digest = ExtensibleDigest.encode(
                 client_nonce=client_nonce,
-                password=typing.cast(bytes, self.password),
+                password=cast(bytes, self.password),
                 salt=salt,
                 algo_name=algo_names[algo],
                 server_nonce=server_nonce,
@@ -1495,11 +1637,19 @@ class Connection:
             self._flush()
 
         elif auth_code in (2, 4, 6, 7, 8, 9):
-            raise InterfaceError("Authentication method " + str(auth_code) + " not supported by redshift_connector.")
+            raise InterfaceError(
+                "Authentication method "
+                + str(auth_code)
+                + " not supported by redshift_connector."
+            )
         else:
-            raise InterfaceError("Authentication method " + str(auth_code) + " not recognized by redshift_connector.")
+            raise InterfaceError(
+                "Authentication method "
+                + str(auth_code)
+                + " not recognized by redshift_connector."
+            )
 
-    def handle_READY_FOR_QUERY(self: "Connection", data: bytes, ps) -> None:
+    def handle_READY_FOR_QUERY(self, data: bytes, ps) -> None:
         """
         Handler for ReadyForQuery message received via Amazon Redshift wire protocol, represented by b'Z' code.
 
@@ -1517,7 +1667,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -1528,17 +1678,17 @@ class Connection:
         # Byte1 -   Status indicator.
         self.in_transaction = data != IDLE
 
-    def handle_BACKEND_KEY_DATA(self: "Connection", data: bytes, ps) -> None:
+    def handle_BACKEND_KEY_DATA(self, data: bytes, ps) -> None:
         _logger.debug("BackendKeyData received from BE")
         self._backend_key_data = data
 
-    def inspect_datetime(self: "Connection", value: datetime):
+    def inspect_datetime(self, value: datetime):
         if value.tzinfo is None:
             return self.py_types[RedshiftOID.TIMESTAMP]  # timestamp
         else:
             return self.py_types[RedshiftOID.TIMESTAMPTZ]  # send as timestamptz
 
-    def inspect_int(self: "Connection", value: int):
+    def inspect_int(self, value: int):
         if min_int2 < value < max_int2:
             return self.py_types[RedshiftOID.SMALLINT]
         if min_int4 < value < max_int4:
@@ -1547,10 +1697,10 @@ class Connection:
             return self.py_types[RedshiftOID.BIGINT]
         return self.py_types[Decimal]
 
-    def make_params(self: "Connection", values) -> typing.Tuple[typing.Tuple[int, int, typing.Callable], ...]:
-        params: typing.List[typing.Tuple[int, int, typing.Callable]] = []
+    def make_params(self, values) -> tuple[tuple[int, int, Callable], ...]:
+        params: list[tuple[int, int, Callable]] = []
         for value in values:
-            typ: typing.Type = type(value)
+            typ = type(value)
             try:
                 # 1) check if we have a direct match for this datatype in PY_TYPES mapping
                 params.append(self.py_types[typ])
@@ -1565,10 +1715,10 @@ class Connection:
                     # 3) if no match was found in 1) nor 2), we again iterate through PY_TYPES but
                     # check if our data is an instance of any datatypes found in PY_TYPES
                     # rather than looking for an exact match as was performed in 1)
-                    param: typing.Optional[typing.Tuple[int, int, typing.Callable]] = None
+                    param: tuple[int, int, Callable] | None = None
                     for k, v in self.py_types.items():
                         try:
-                            if isinstance(value, typing.cast(type, k)):
+                            if isinstance(value, cast(type, k)):
                                 param = v
                                 break
                         except TypeError:
@@ -1581,7 +1731,7 @@ class Connection:
                         for k, v in self.inspect_funcs.items():  # type: ignore
                             try:
                                 if isinstance(value, k):
-                                    v_func: typing.Callable = typing.cast(typing.Callable, v)
+                                    v_func: Callable = cast(Callable, v)
                                     param = v_func(value)
                                     break
                             except TypeError:
@@ -1597,9 +1747,12 @@ class Connection:
                         # example of this edge case can be seen in
                         # https://github.com/aws/amazon-redshift-python-driver/issues/206
                         # where a pandas Timestamp is misclassified as Redshift DATE in 3).
-                        if isinstance(value, datetime) and datetime in self.inspect_funcs:
+                        if (
+                            isinstance(value, datetime)
+                            and datetime in self.inspect_funcs
+                        ):
                             try:
-                                v_func = typing.cast(typing.Callable, self.inspect_funcs[datetime])
+                                v_func = cast(Callable, self.inspect_funcs[datetime])
                                 param = v_func(value)
                             except TypeError:
                                 pass
@@ -1607,13 +1760,15 @@ class Connection:
                                 pass
 
                     if param is None:
-                        raise NotSupportedError("type " + str(e) + " not mapped to pg type")
+                        raise NotSupportedError(
+                            "type " + str(e) + " not mapped to pg type"
+                        )
                     else:
                         params.append(param)
 
         return tuple(params)
 
-    def handle_ROW_DESCRIPTION(self: "Connection", data, cursor: Cursor) -> None:
+    def handle_ROW_DESCRIPTION(self, data, cursor: Cursor) -> None:
         """
         Handler for RowDescription message received via Amazon Redshift wire protocol, represented by b'T' code.
         Sets ``Connection.ps`` to store metadata.
@@ -1675,17 +1830,32 @@ class Connection:
             column_label = data[idx : data.find(NULL_BYTE, idx)]
             idx += len(column_label) + 1
 
-            field: typing.Dict = dict(
+            field: dict = dict(
                 zip(
-                    ("table_oid", "column_attrnum", "type_oid", "type_size", "type_modifier", "format"),
+                    (
+                        "table_oid",
+                        "column_attrnum",
+                        "type_oid",
+                        "type_size",
+                        "type_modifier",
+                        "format",
+                    ),
                     ihihih_unpack(data, idx),
                 )
             )
             field["label"] = column_label
             idx += 18
 
-            if self._client_protocol_version >= ClientProtocolVersion.EXTENDED_RESULT_METADATA:
-                for entry in ("schema_name", "table_name", "column_name", "catalog_name"):
+            if (
+                self._client_protocol_version
+                >= ClientProtocolVersion.EXTENDED_RESULT_METADATA
+            ):
+                for entry in (
+                    "schema_name",
+                    "table_name",
+                    "column_name",
+                    "catalog_name",
+                ):
                     field[entry] = data[idx : data.find(NULL_BYTE, idx)]
                     idx += len(field[entry]) + 1
 
@@ -1697,12 +1867,14 @@ class Connection:
                 idx += 2
 
             cursor.ps["row_desc"].append(field)
-            field["redshift_connector_fc"], field["func"] = self.redshift_types[field["type_oid"]]
+            field["redshift_connector_fc"], field["func"] = self.redshift_types[
+                field["type_oid"]
+            ]
             _logger.debug("Row description for column=%s desc=%s", i, field)
 
         _logger.debug(cursor.ps["row_desc"])
 
-    def execute(self: "Connection", cursor: Cursor, operation: str, vals) -> None:
+    def execute(self, cursor: Cursor, operation: str, vals) -> None:
         """
         Executes a database operation. Parameters may be provided as a sequence, or as a mapping, depending upon the value of `redshift_connector.paramstyle`.
 
@@ -1719,12 +1891,12 @@ class Connection:
         _logger.debug("Connection.execute()")
 
         # get the process ID of the calling process.
-        pid: int = getpid()
+        pid = getpid()
 
-        args: typing.Tuple[typing.Optional[typing.Tuple[str, typing.Any]], ...] = ()
+        args: tuple[tuple[str, Any] | None, ...] = ()
         # transforms user provided bind parameters to server friendly bind parameters
-        params: typing.Tuple[typing.Optional[typing.Tuple[int, int, typing.Callable]], ...] = ()
-        has_bind_parameters: bool = False if vals is None else True
+        params: tuple[tuple[int, int, Callable] | None, ...] = ()
+        has_bind_parameters = vals is not None
         # multi dimensional dictionary to store the data
         # cache = self._caches[cursor.paramstyle][pid]
         # cache = {'statement': {}, 'ps': {}}
@@ -1747,10 +1919,15 @@ class Connection:
             statement, make_args = cache["statement"][operation]
         except KeyError:
             if has_bind_parameters:
-                statement, make_args = cache["statement"][operation] = convert_paramstyle(cursor.paramstyle, operation)
+                statement, make_args = cache["statement"][operation] = (
+                    convert_paramstyle(cursor.paramstyle, operation)
+                )
             else:
                 # use a no-op make_args in lieu of parsing the sql statement
-                statement, make_args = cache["statement"][operation] = operation, lambda p: ()
+                statement, make_args = cache["statement"][operation] = (
+                    operation,
+                    lambda p: (),
+                )
         if has_bind_parameters:
             args = make_args(vals)
             _logger.debug("User provided vals converted to %s args", len(args))
@@ -1765,7 +1942,7 @@ class Connection:
             _logger.debug("Using cached prepared statement")
             cursor.ps = ps
         except KeyError:
-            statement_nums: typing.List[int] = [0]
+            statement_nums: list[int] = [0]
             for style_cache in self._caches.values():
                 try:
                     pid_cache = style_cache[pid]
@@ -1778,7 +1955,9 @@ class Connection:
             statement_num: int = sorted(statement_nums)[-1] + 1
             # consist of "redshift_connector", statement, process id and statement number.
             # e.g redshift_connector_statement_11432_2
-            statement_name: str = "_".join(("redshift_connector", "statement", str(pid), str(statement_num)))
+            statement_name: str = "_".join(
+                ("redshift_connector", "statement", str(pid), str(statement_num))
+            )
             statement_name_bin: bytes = self.get_statement_name_bin(statement_name)
 
             # row_desc: list that used to store metadata of rows from DB
@@ -1788,12 +1967,12 @@ class Connection:
                 "pid": pid,
                 "statement_num": statement_num,
                 "row_desc": [],
-                "param_funcs": tuple(x[2] for x in params),  # type: ignore
+                "param_funcs": tuple(x[2] for x in params),
             }
             _logger.debug("Prepared Statement object for statement=%s", ps)
             cursor.ps = ps
 
-            param_fcs: typing.Tuple[typing.Optional[int], ...] = tuple(x[1] for x in params)  # type: ignore
+            param_fcs = tuple(x[1] for x in params)
             _logger.debug("parameter fcs=%s", param_fcs)
 
             # Byte1('P') - Identifies the message as a Parse command.
@@ -1804,19 +1983,21 @@ class Connection:
             # Int16 -   Number of parameter data types specified (can be zero).
             # For each parameter:
             #   Int32 - The OID of the parameter data type.
-            val: typing.Union[bytes, bytearray] = bytearray(statement_name_bin)
-            typing.cast(bytearray, val).extend(statement.encode(_client_encoding) + NULL_BYTE)
+            val = bytearray(statement_name_bin)
+            val.extend(statement.encode(_client_encoding) + NULL_BYTE)
             if len(params) > 32767:
                 raise DataError(
                     "Prepared statement exceeds bind parameter limit 32767. {} bind parameters were "
-                    "provided. Please retry with fewer bind parameters.".format(len(params))
+                    "provided. Please retry with fewer bind parameters.".format(
+                        len(params)
+                    )
                 )
-            typing.cast(bytearray, val).extend(h_pack(len(params)))
+            val.extend(h_pack(len(params)))
             for oid, fc, send_func in params:  # type: ignore
                 # Parse message doesn't seem to handle the -1 type_oid for NULL
                 # values that other messages handle.  So we'll provide type_oid
                 # 705, the PG "unknown" type.
-                typing.cast(bytearray, val).extend(i_pack(705 if oid == -1 else oid))
+                val.extend(i_pack(705 if oid == -1 else oid))
 
             # Byte1('D') - Identifies the message as a describe command.
             # Int32 - Message length, including self.
@@ -1825,7 +2006,7 @@ class Connection:
 
             # PARSE message will notify database to create a prepared statement object
             _logger.debug("Sending Parse message to BE")
-            self._send_message(PARSE, val)
+            self._send_message(PARSE, bytes(val))
             # DESCRIBE message will specify the name of the existing prepared statement
             # the response will be a parameterDescribing message describe the parameters needed
             # and a RowDescription message describe the rows will be return(nodata message when no return rows)
@@ -1847,7 +2028,9 @@ class Connection:
 
             # We've got row_desc that allows us to identify what we're
             # going to get back from this statement.
-            output_fc = tuple(self.redshift_types[f["type_oid"]][0] for f in ps["row_desc"])
+            output_fc = tuple(
+                self.redshift_types[f["type_oid"]][0] for f in ps["row_desc"]
+            )
             _logger.debug("output_fc=%s", output_fc)
 
             ps["input_funcs"] = tuple(f["func"] for f in ps["row_desc"])
@@ -1875,7 +2058,9 @@ class Connection:
                 + h_pack(len(params))
             )
 
-            ps["bind_2"] = h_pack(len(output_fc)) + pack("!" + "h" * len(output_fc), *output_fc)
+            ps["bind_2"] = h_pack(len(output_fc)) + pack(
+                "!" + "h" * len(output_fc), *output_fc
+            )
 
             if len(cache["ps"]) >= self.max_prepared_statements:
                 for p in cache["ps"].values():
@@ -1930,7 +2115,7 @@ class Connection:
         else:
             self.handle_messages(cursor)
 
-    def _send_message(self: "Connection", code: bytes, data: bytes) -> None:
+    def _send_message(self, code: bytes, data: bytes) -> None:
         _logger.debug("Sending message with code %s to BE", code)
         try:
             self._write(code)
@@ -1945,7 +2130,7 @@ class Connection:
         except AttributeError:
             raise InterfaceError("connection is closed")
 
-    def send_EXECUTE(self: "Connection", cursor: Cursor) -> None:
+    def send_EXECUTE(self, cursor: Cursor) -> None:
         """
         Sends an Execute message in ordinance with Amazon Redshift wire protocol.
 
@@ -1976,7 +2161,7 @@ class Connection:
         _logger.debug("Sending Flush message to BE")
         self._write(FLUSH_MSG)
 
-    def handle_NO_DATA(self: "Connection", msg, ps) -> None:
+    def handle_NO_DATA(self, msg, ps) -> None:
         """
         Handler for NoData message received via Amazon Redshift wire protocol, represented by b'B' code. Currently a no-op.
 
@@ -1991,7 +2176,7 @@ class Connection:
         ----------
         :param msg: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -2000,7 +2185,7 @@ class Connection:
         """
         _logger.debug("NoData message received from BE")
 
-    def handle_COMMAND_COMPLETE(self: "Connection", data: bytes, cursor: Cursor) -> None:
+    def handle_COMMAND_COMPLETE(self, data: bytes, cursor: Cursor) -> None:
         """
         Handler for CommandComplete message received via Amazon Redshift wire protocol, represented by b'C' code.
         Modifies the cursor object and prepared statement.
@@ -2037,7 +2222,7 @@ class Connection:
         None:None
         """
         _logger.debug("CommandComplete message received from BE")
-        values: typing.List[bytes] = data[:-1].split(b" ")
+        values: list[bytes] = data[:-1].split(b" ")
         command = values[0]
         _logger.debug("command=%s", command)
         if command in self._commands_with_count:
@@ -2060,7 +2245,7 @@ class Connection:
                         self.close_prepared_statement(ps["statement_name_bin"])
                     pcache["ps"].clear()
 
-    def handle_DATA_ROW(self: "Connection", data: bytes, cursor: Cursor) -> None:
+    def handle_DATA_ROW(self, data: bytes, cursor: Cursor) -> None:
         """
         Handler for DataRow message received via Amazon Redshift wire protocol, represented by b'D' code. Processes
         incoming data rows from Amazon Redshift into Python data types, storing the transformed row in the cursor
@@ -2086,7 +2271,7 @@ class Connection:
         """
         _logger.debug("DataRow message received from BE")
         data_idx: int = 2
-        row: typing.List = []
+        row: list = []
         for desc in cursor.truncated_row_desc():
             vlen: int = i_unpack(data, data_idx)[0]
             data_idx += 4
@@ -2100,7 +2285,7 @@ class Connection:
                 data_idx += vlen
         cursor._cached_rows.append(row)
 
-    def handle_messages(self: "Connection", cursor: Cursor) -> None:
+    def handle_messages(self, cursor: Cursor) -> None:
         """
         Reads messages formatted in ordinance with Amazon Redshift wire protocol, modifying the connection and cursor.
 
@@ -2131,13 +2316,15 @@ class Connection:
                     )
 
             code, data_len = ci_unpack(buffer)
-            _logger.debug("Message received from BE with code %s length %s ", code, data_len)
+            _logger.debug(
+                "Message received from BE with code %s length %s ", code, data_len
+            )
             self.message_types[code](self._read(data_len - 4), cursor)
 
         if self.error is not None:
             raise self.error
 
-    def handle_messages_merge_socket_read(self: "Connection", cursor: Cursor):
+    def handle_messages_merge_socket_read(self, cursor: Cursor):
         """
         An optimized version of :func:`Connection.handle_messages` which reduces reads.
 
@@ -2168,7 +2355,9 @@ class Connection:
         code, data_len = ci_unpack(buffer)
 
         while True:
-            _logger.debug("Message received from BE with code %s length %s ", code, data_len)
+            _logger.debug(
+                "Message received from BE with code %s length %s ", code, data_len
+            )
             if code == READY_FOR_QUERY:
                 # for last message
                 self.message_types[code](self._read(data_len - 4), cursor)
@@ -2183,7 +2372,7 @@ class Connection:
         if self.error is not None:
             raise self.error
 
-    def close_prepared_statement(self: "Connection", statement_name_bin: bytes) -> None:
+    def close_prepared_statement(self, statement_name_bin: bytes) -> None:
         """
         Handler for Close message received via Amazon Redshift wire protocol, represented by b'C' code. Clears attributes
         associated with the prepared statement from the current connection object.
@@ -2217,7 +2406,7 @@ class Connection:
         self._flush()
         self.handle_messages(self._cursor)
 
-    def handle_NOTICE_RESPONSE(self: "Connection", data: bytes, ps) -> None:
+    def handle_NOTICE_RESPONSE(self, data: bytes, ps) -> None:
         """
         Handler for NoticeResponse message received via Amazon Redshift wire protocol, represented by b'N' code. Adds the
         received notice to ``Connection.notices``.
@@ -2241,7 +2430,7 @@ class Connection:
         ----------
         :param data: bytes:
             Message content
-        :param ps: typing.Optional[typing.Dict[str, typing.Any]]:
+        :param ps: dict[str, Any] | None:
             Prepared Statement from associated Cursor
 
         Returns
@@ -2251,7 +2440,7 @@ class Connection:
         _logger.debug("NoticeResponse message received from BE")
         self.notices.append(dict((s[0:1], s[1:]) for s in data.split(NULL_BYTE)))
 
-    def handle_PARAMETER_STATUS(self: "Connection", data: bytes, ps) -> None:
+    def handle_PARAMETER_STATUS(self, data: bytes, ps) -> None:
         """
         Handler for ParameterStatus message received via Amazon Redshift wire protocol, represented by b'S' code. Modifies
         the connection object inline with parameter values received in preperation for statment execution.
@@ -2298,15 +2487,20 @@ class Connection:
                 self._client_protocol_version = int(value)
                 self._enable_protocol_based_conversion_funcs()
         elif key == b"server_version":
-            self._server_version: typing.Union[version.LegacyVersion, version.Version] = version.parse(
-                (value.decode("ascii"))
-            )
-            if self._server_version < version.parse("8.2.0"):
+            self._server_version = tuple(map(int, value.decode("ascii").split(".")))
+            if self._server_version < (8, 2, 0):
                 self._commands_with_count = (b"INSERT", b"DELETE", b"UPDATE", b"MOVE")
-            elif self._server_version < version.parse("9.0.0"):
-                self._commands_with_count = (b"INSERT", b"DELETE", b"UPDATE", b"MOVE", b"FETCH", b"COPY")
+            elif self._server_version < (9, 0, 0):
+                self._commands_with_count = (
+                    b"INSERT",
+                    b"DELETE",
+                    b"UPDATE",
+                    b"MOVE",
+                    b"FETCH",
+                    b"COPY",
+                )
 
-    def array_inspect(self: "Connection", value):
+    def array_inspect(self, value):
         # Check if array has any values. If empty, we can just assume it's an
         # array of strings
         first_element = array_find_first_element(value)
@@ -2347,7 +2541,9 @@ class Connection:
                     array_oid = 1016  # INT8[]
                     oid, fc, send_func = (20, FC_BINARY, q_pack)
                 else:
-                    raise ArrayContentNotSupportedError("numeric not supported as array contents")
+                    raise ArrayContentNotSupportedError(
+                        "numeric not supported as array contents"
+                    )
             else:
                 try:
                     oid, fc, send_func = self.make_params((first_element,))[0]
@@ -2360,17 +2556,21 @@ class Connection:
                         fc = FC_BINARY
                     array_oid = pg_array_types[oid]
                 except KeyError:
-                    raise ArrayContentNotSupportedError("oid " + str(oid) + " not supported as array contents")
+                    raise ArrayContentNotSupportedError(
+                        "oid " + str(oid) + " not supported as array contents"
+                    )
                 except NotSupportedError:
-                    raise ArrayContentNotSupportedError("type " + str(typ) + " not supported as array contents")
+                    raise ArrayContentNotSupportedError(
+                        "type " + str(typ) + " not supported as array contents"
+                    )
         if fc == FC_BINARY:
 
-            def send_array(arr: typing.List) -> typing.Union[bytes, bytearray]:
+            def send_array(arr: list) -> bytes:
                 # check that all array dimensions are consistent
                 array_check_dimensions(arr)
 
                 has_null: bool = array_has_null(arr)
-                dim_lengths: typing.List[int] = array_dim_lengths(arr)
+                dim_lengths: list[int] = array_dim_lengths(arr)
                 data: bytearray = bytearray(iii_pack(len(dim_lengths), has_null, oid))
                 for i in dim_lengths:
                     data.extend(ii_pack(i, 1))
@@ -2382,26 +2582,30 @@ class Connection:
                         data += i_pack(len(inner_data))
                         data += inner_data
                     else:
-                        raise ArrayContentNotHomogenousError("not all array elements are of type " + str(typ))
-                return data
+                        raise ArrayContentNotHomogenousError(
+                            "not all array elements are of type " + str(typ)
+                        )
+                return bytes(data)
 
         else:
 
-            def send_array(arr: typing.List) -> typing.Union[bytes, bytearray]:
+            def send_array(arr: list) -> bytes:
                 array_check_dimensions(arr)
-                ar: typing.List = deepcopy(arr)
+                ar: list = deepcopy(arr)
                 for a, i, v in walk_array(ar):
                     if v is None:
                         a[i] = "NULL"
                     elif isinstance(v, typ):
                         a[i] = send_func(v).decode("ascii")
                     else:
-                        raise ArrayContentNotHomogenousError("not all array elements are of type " + str(typ))
+                        raise ArrayContentNotHomogenousError(
+                            "not all array elements are of type " + str(typ)
+                        )
                 return str(ar).translate(arr_trans).encode("ascii")
 
         return (array_oid, fc, send_array)
 
-    def xid(self: "Connection", format_id, global_transaction_id, branch_qualifier) -> typing.Tuple:
+    def xid(self, format_id, global_transaction_id, branch_qualifier) -> tuple:
         """Create a Transaction IDs (only global_transaction_id is used in pg)
         format_id and branch_qualifier are not used in Amazon Redshift
         global_transaction_id may be any string identifier supported by
@@ -2409,11 +2613,11 @@ class Connection:
 
         Returns
         -------
-        (format_id, global_transaction_id, branch_qualifier):typing.Tuple
+        (format_id, global_transaction_id, branch_qualifier):tuple
         """
         return (format_id, global_transaction_id, branch_qualifier)
 
-    def tpc_begin(self: "Connection", xid) -> None:
+    def tpc_begin(self, xid) -> None:
         """Begins a TPC transaction with the given transaction ID xid.
 
         This method should be called outside of a transaction (i.e. nothing may
@@ -2434,7 +2638,7 @@ class Connection:
         if self.autocommit:
             self.execute(self._cursor, "begin transaction", None)
 
-    def tpc_prepare(self: "Connection") -> None:
+    def tpc_prepare(self) -> None:
         """Performs the first phase of a transaction started with .tpc_begin().
         A ProgrammingError is be raised if this method is called outside of a
         TPC transaction.
@@ -2455,7 +2659,7 @@ class Connection:
         q: str = "PREPARE TRANSACTION '%s';" % (self._xid[1],)
         self.execute(self._cursor, q, None)
 
-    def tpc_commit(self: "Connection", xid=None) -> None:
+    def tpc_commit(self, xid=None) -> None:
         """When called with no arguments, .tpc_commit() commits a TPC
         transaction previously prepared with .tpc_prepare().
 
@@ -2495,7 +2699,7 @@ class Connection:
             self.autocommit = previous_autocommit_mode
         self._xid = None
 
-    def tpc_rollback(self: "Connection", xid=None) -> None:
+    def tpc_rollback(self, xid=None) -> None:
         """When called with no arguments, .tpc_rollback() rolls back a TPC
         transaction. It may be called before or after .tpc_prepare().
 
@@ -2517,7 +2721,9 @@ class Connection:
             xid = self._xid
 
         if xid is None:
-            raise ProgrammingError("Cannot tpc_rollback() without a TPC prepared transaction!")
+            raise ProgrammingError(
+                "Cannot tpc_rollback() without a TPC prepared transaction!"
+            )
 
         try:
             previous_autocommit_mode: bool = self.autocommit
@@ -2532,7 +2738,7 @@ class Connection:
             self.autocommit = previous_autocommit_mode
         self._xid = None
 
-    def tpc_recover(self: "Connection") -> typing.List[typing.Tuple[typing.Any, ...]]:
+    def tpc_recover(self) -> list[tuple[Any, ...]]:
         """Returns a list of pending transaction IDs suitable for use with
         .tpc_commit(xid) or .tpc_rollback(xid).
 
@@ -2552,35 +2758,18 @@ class Connection:
         finally:
             self.autocommit = previous_autocommit_mode
 
-    def set_idc_plugins_params(
-        self: "Connection",
-        init_params: typing.Dict[str, typing.Optional[typing.Union[str, bytes]]],
-        credentials_provider: typing.Optional[str] = None,
-        identity_namespace: typing.Optional[str] = None,
-        token_type: typing.Optional[str] = None,
-        idc_client_display_name: typing.Optional[str] = None,
-    ) -> None:
-        plugin_name = typing.cast(str, credentials_provider).split(".")[-1]
-        init_params["idp_type"] = "AwsIdc"
-
-        if identity_namespace:
-            init_params["identity_namespace"] = identity_namespace
-
-        if plugin_name == "BrowserIdcAuthPlugin":
-            init_params["token_type"] = "ACCESS_TOKEN"
-        elif token_type:
-            init_params["token_type"] = token_type
-
-        if idc_client_display_name:
-            init_params["idc_client_display_name"] = idc_client_display_name
-
     def get_statement_name_bin(self, statement_name: str) -> bytes:
         # When max_prepared_statements is 0, we use an empty statement name. This creates an unnamed
         # prepared statement that lasts only until the next Parse statement, avoiding "statement already exists" errors
-        return ("" if self.max_prepared_statements == 0 else statement_name).encode("ascii") + NULL_BYTE
+        return ("" if self.max_prepared_statements == 0 else statement_name).encode(
+            "ascii"
+        ) + NULL_BYTE
 
     def get_max_prepared_statement(self, max_prepared_statements: int) -> int:
         if max_prepared_statements < 0:
-            _logger.error("Parameter max_prepared_statements must >= 0. Using default value %d", DEFAULT_MAX_PREPARED_STATEMENTS)
+            _logger.error(
+                "Parameter max_prepared_statements must >= 0. Using default value %d",
+                DEFAULT_MAX_PREPARED_STATEMENTS,
+            )
             return DEFAULT_MAX_PREPARED_STATEMENTS
         return max_prepared_statements

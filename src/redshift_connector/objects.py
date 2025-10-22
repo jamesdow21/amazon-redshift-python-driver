@@ -1,6 +1,4 @@
-from datetime import date
-from datetime import datetime as Datetime
-from datetime import time
+from datetime import date, datetime, time
 from time import localtime
 
 
@@ -26,7 +24,7 @@ def Time(hour: int, minute: int, second: int) -> time:
     return time(hour, minute, second)
 
 
-def Timestamp(year: int, month: int, day: int, hour: int, minute: int, second: int) -> Datetime:
+def Timestamp(year: int, month: int, day: int, hour: int, minute: int, second: int) -> datetime:
     """Construct an object holding a timestamp value.
 
     This function is part of the `DBAPI 2.0 specification
@@ -34,7 +32,7 @@ def Timestamp(year: int, month: int, day: int, hour: int, minute: int, second: i
 
     :rtype: :class:`datetime.datetime`
     """
-    return Datetime(year, month, day, hour, minute, second)
+    return datetime(year, month, day, hour, minute, second)
 
 
 def DateFromTicks(ticks: float) -> date:
@@ -61,7 +59,7 @@ def TimeFromTicks(ticks: float) -> time:
     return Time(*localtime(ticks)[3:6])
 
 
-def TimestampFromTicks(ticks: float) -> Datetime:
+def TimestampFromTicks(ticks: float) -> datetime:
     """Construct an object holding a timestamp value from the given ticks value
     (number of seconds since the epoch).
 
@@ -73,7 +71,7 @@ def TimestampFromTicks(ticks: float) -> Datetime:
     return Timestamp(*localtime(ticks)[:6])
 
 
-def Binary(value: bytes):
+def Binary(value: bytes) -> bytes:
     """Construct an object holding binary data.
 
     This function is part of the `DBAPI 2.0 specification

@@ -1,5 +1,6 @@
 from enum import IntEnum, EnumMeta
 
+
 class RedshiftOIDMeta(EnumMeta):
     def __setattr__(self, name, value):
         if name in self.__dict__:
