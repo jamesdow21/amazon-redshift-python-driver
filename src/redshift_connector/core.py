@@ -4,8 +4,7 @@ import socket
 import typing
 from collections import deque
 from copy import deepcopy
-from datetime import datetime as Datetime
-from datetime import timedelta as Timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import md5
 from itertools import count
@@ -15,7 +14,6 @@ from typing import TYPE_CHECKING
 from warnings import warn
 
 from packaging import version
-from scramp import ScramClient  # type: ignore
 
 from redshift_connector.config import (
     DEFAULT_PROTOCOL_VERSION,
@@ -88,7 +86,6 @@ from redshift_connector.utils import (
     text_recv,
     time_in,
     time_recv_binary,
-    timetz_in,
     timetz_recv_binary,
     varbytehex_recv,
     walk_array,
@@ -128,9 +125,9 @@ if TYPE_CHECKING:
 
 __author__ = "Mathieu Fenniak"
 
-_logger: logging.Logger = logging.getLogger(__name__)
+_logger = logging.getLogger(__name__)
 
-ZERO: Timedelta = Timedelta(0)
+ZERO = timedelta(0)
 BINARY: type = bytes
 
 
@@ -138,25 +135,25 @@ BINARY: type = bytes
 # in order to be identified by database
 # example: INSERT INTO book (title) VALUES (:title) -> INSERT INTO book (title) VALUES ($1)
 # also return the function: make_args()
-def convert_paramstyle(style: str, query) -> typing.Tuple[str, typing.Any]:
+def convert_paramstyle(style: str, query: str) -> typing.Tuple[str, typing.Any]:
     # I don't see any way to avoid scanning the query string char by char,
     # so we might as well take that careful approach and create a
     # state-based scanner.  We'll use int variables for the state.
-    OUTSIDE: int = 0  # outside quoted string
-    INSIDE_SQ: int = 1  # inside single-quote string '...'
-    INSIDE_QI: int = 2  # inside quoted identifier   "..."
-    INSIDE_ES: int = 3  # inside escaped single-quote string, E'...'
-    INSIDE_PN: int = 4  # inside parameter name eg. :name
-    INSIDE_CO: int = 5  # inside inline comment eg. --
-    INSIDE_MC: int = 6  # inside multiline comment eg. /*
+    OUTSIDE = 0  # outside quoted string
+    INSIDE_SQ = 1  # inside single-quote string '...'
+    INSIDE_QI = 2  # inside quoted identifier   "..."
+    INSIDE_ES = 3  # inside escaped single-quote string, E'...'
+    INSIDE_PN = 4  # inside parameter name eg. :name
+    INSIDE_CO = 5  # inside inline comment eg. --
+    INSIDE_MC = 6  # inside multiline comment eg. /*
 
-    in_quote_escape: bool = False
-    in_param_escape: bool = False
-    placeholders: typing.List[str] = []
-    output_query: typing.List[str] = []
-    param_idx: typing.Iterator[str] = map(lambda x: "$" + str(x), count(1))
+    in_quote_escape = False
+    in_param_escape = False
+    placeholders: list[str] = []
+    output_query: list[str] = []
+    param_idx = map(lambda x: "$" + str(x), count(1))
     state: int = OUTSIDE
-    prev_c: typing.Optional[str] = None
+    prev_c: str | None = None
     for i, c in enumerate(query):
         if i + 1 < len(query):
             next_c = query[i + 1]
@@ -391,7 +388,7 @@ class Connection:
 
         try:
             os_version: str = CLIENT_PLATFORM()
-        except:
+        except Exception:
             os_version = "unknown"
         return os_version
 
@@ -410,33 +407,27 @@ class Connection:
         return response[0][4]
 
     def __init__(
-        self: "Connection",
-        user: str,
-        password: str,
+        self,
+        user: str | bytes,
+        password: str | bytes,
         database: str,
         host: str = "localhost",
         port: int = 5439,
-        source_address: typing.Optional[str] = None,
-        unix_sock: typing.Optional[str] = None,
+        source_address: str | None = None,
+        unix_sock: str | None = None,
         ssl: bool = True,
         sslmode: str = "verify-ca",
-        timeout: typing.Optional[int] = None,
+        timeout: int | None = None,
         max_prepared_statements: int = DEFAULT_MAX_PREPARED_STATEMENTS,
-        tcp_keepalive: typing.Optional[bool] = True,
-        tcp_keepalive_idle: typing.Optional[int] = None,
-        tcp_keepalive_interval: typing.Optional[int] = None,
-        tcp_keepalive_count: typing.Optional[int] = None,
-        application_name: typing.Optional[str] = None,
-        replication: typing.Optional[str] = None,
+        tcp_keepalive: bool | None = True,
+        tcp_keepalive_idle: int | None = None,
+        tcp_keepalive_interval: int | None = None,
+        tcp_keepalive_count: int | None = None,
+        application_name: str | None = None,
+        replication: str | None = None,
         client_protocol_version: int = DEFAULT_PROTOCOL_VERSION,
         database_metadata_current_db_only: bool = True,
-        credentials_provider: typing.Optional[str] = None,
-        provider_name: typing.Optional[str] = None,
-        web_identity_token: typing.Optional[str] = None,
         numeric_to_float: bool = False,
-        identity_namespace: typing.Optional[str] = None,
-        token_type: typing.Optional[str] = None,
-        idc_client_display_name: typing.Optional[str] = None,
     ):
         """
         Creates a :class:`Connection` to an Amazon Redshift cluster. For more information on establishing a connection to an Amazon Redshift cluster using `federated API access <https://aws.amazon.com/blogs/big-data/federated-api-access-to-amazon-redshift-using-an-amazon-redshift-connector-for-python/>`_ see our examples page.
@@ -479,20 +470,8 @@ class Connection:
             The requested server protocol version. The default value is 1 representing `EXTENDED_RESULT_METADATA`. If the requested server protocol cannot be satisfied, a warning will be displayed to the user.
         database_metadata_current_db_only : bool
             Is `datashare <https://docs.aws.amazon.com/redshift/latest/dg/datashare-overview.html>`_ disabled. Default value is True, implying datasharing will not be used.
-        credentials_provider : Optional[str]
-            The class-path of the IdP plugin used for authentication with Amazon Redshift.
-        provider_name : Optional[str]
-            The name of the Redshift Native Auth Provider.
-        web_identity_token: Optional[str]
-            A web identity token used for authentication via Redshift Native IDP Integration
         numeric_to_float: bool
             Specifies if NUMERIC datatype values will be converted from ``decimal.Decimal`` to ``float``. By default NUMERIC values are received as ``decimal.Decimal``.
-        identity_namespace: Optional[str]
-            The identity namespace to be used with IdC auth plugin. Default value is None.
-        token_type: Optional[str]
-            The token type to be used for authentication using IdP Token auth plugin
-        idc_client_display_name: Optional[str]
-            The client display name to be used for user consent in IdC browser auth plugin.
         """
         self.merge_socket_read = True
 
@@ -522,39 +501,30 @@ class Connection:
         # for receiving some datatypes
         self._enable_protocol_based_conversion_funcs()
 
-        self.web_identity_token = web_identity_token
-
         if user is None:
             raise InterfaceError("The 'user' connection parameter cannot be None")
 
-        redshift_native_auth: bool = False
+        def get_calling_module() -> str:
+            import inspect
 
-        if application_name is None or application_name == "":
+            module_name = ""
+            stack = inspect.stack()
+            try:
+                # get_calling_module  -> init -> connect -> init -> calling module
+                start: int = min(4, len(stack) - 1)
+                parent = stack[start][0]
+                calling_module = inspect.getmodule(parent)
 
-            def get_calling_module() -> str:
-                import inspect
+                if calling_module:
+                    module_name = calling_module.__name__
+            except Exception:
+                pass
 
-                module_name: str = ""
-                stack: typing.List[inspect.FrameInfo] = inspect.stack()
-                try:
-                    # get_calling_module  -> init -> connect -> init -> calling module
-                    start: int = min(4, len(stack) - 1)
-                    parent = stack[start][0]
-                    calling_module = inspect.getmodule(parent)
+            return module_name
 
-                    if calling_module:
-                        module_name = calling_module.__name__
-                except:
-                    pass
-                finally:
-                    del parent
-                    del stack
-
-                return module_name
-
-            application_name = get_calling_module()
-        init_params: typing.Dict[str, typing.Optional[typing.Union[str, bytes]]] = {
-            "user": "",
+        application_name = application_name or get_calling_module()
+        init_params: dict[str, str | bytes | bytearray | None] = {
+            "user": user,
             "database": database,
             "application_name": application_name,
             "replication": replication,
@@ -563,51 +533,29 @@ class Connection:
             "os_version": self.client_os_version,
         }
 
-        if credentials_provider:
-            init_params["plugin_name"] = credentials_provider
-
-            if credentials_provider.split(".")[-1] in (
-                "BasicJwtCredentialsProvider",
-                "BrowserAzureOAuth2CredentialsProvider",
-            ):
-                redshift_native_auth = True
-                init_params["idp_type"] = "AzureAD"
-
-            if credentials_provider.split(".")[-1] in (
-                "IdpTokenAuthPlugin",
-                "BrowserIdcAuthPlugin",
-            ):
-                redshift_native_auth = True
-                self.set_idc_plugins_params(
-                    init_params, credentials_provider, identity_namespace, token_type
-                )
-
-            if redshift_native_auth and provider_name:
-                init_params["provider_name"] = provider_name
-
-        if not redshift_native_auth or user:
-            init_params["user"] = user
-
         _logger.debug(make_divider_block())
         _logger.debug("Building Redshift wire protocol start-up packet")
         _logger.debug(init_params)
         _logger.debug(make_divider_block())
 
-        for k, v in tuple(init_params.items()):
-            if isinstance(v, str):
-                init_params[k] = v.encode("utf8")
-            elif v is None:
-                del init_params[k]
-            elif not isinstance(v, (bytes, bytearray)):
+        parsed_init_params: dict[str, bytes] = {} 
+        for k, v in init_params.items():
+            if v is None:
+                continue
+            elif isinstance(v, str):
+                parsed_init_params[k] = v.encode("utf8")
+            elif isinstance(v, bytes):
+                parsed_init_params[k] = v
+            elif isinstance(v, bytearray):
+                parsed_init_params[k] = bytes(v)
+            else:
                 raise InterfaceError("The parameter " + k + " can't be of type " + str(type(v)) + ".")
 
-        if "user" in init_params:
-            self.user: bytes = typing.cast(bytes, init_params["user"])
-        else:
-            self.user = b""
+
+        self.user = parsed_init_params["user"]
 
         if isinstance(password, str):
-            self.password: bytes = password.encode("utf8")
+            self.password = password.encode("utf8")
         else:
             self.password = password
 
@@ -727,7 +675,7 @@ class Connection:
         except socket.error as e:
             try:
                 _logger.debug("Socket state: %s", self._usock.__dict__)
-            except:
+            except Exception:
                 pass
             self._usock.close()
             raise InterfaceError("communication error", e)
@@ -736,11 +684,8 @@ class Connection:
         self._write: typing.Callable = self._sock.write
         self._backend_key_data: typing.Optional[bytes] = None
 
-        trans_tab = dict(zip(map(ord, "{}"), "[]"))
-        glbls = {"Decimal": Decimal}
-
         self.inspect_funcs: typing.Dict[type, typing.Callable] = {
-            Datetime: self.inspect_datetime,
+            datetime: self.inspect_datetime,
             list: self.array_inspect,
             tuple: self.array_inspect,
             int: self.inspect_int,
@@ -784,8 +729,8 @@ class Connection:
         val: bytearray = bytearray(i_pack(protocol))
 
         # Message include parameters name and value (user, database, application_name, replication)
-        for k, v in init_params.items():
-            val.extend(k.encode("ascii") + NULL_BYTE + typing.cast(bytes, v) + NULL_BYTE)
+        for k, v in parsed_init_params.items():
+            val.extend(k.encode("ascii") + NULL_BYTE +  v + NULL_BYTE)
         val.append(0)
 
         _logger.debug("Sending start-up parameters to BE")
@@ -795,10 +740,10 @@ class Connection:
         self._write(val)
         self._flush()
 
-        self._cursor: Cursor = self.cursor()
+        self._cursor= self.cursor()
 
         code = None
-        self.error: typing.Optional[Exception] = None
+        self.error: Exception | None = None
         _logger.debug("Awaiting BE response to start-up parameters")
         # When driver send the start-up message to database, DB will respond multi messages to driver
         # whose format is same with the message that driver sent to DB.
@@ -833,7 +778,7 @@ class Connection:
         # being out of date
         if (
             self._client_protocol_version > ClientProtocolVersion.BASE_SERVER
-            and not (b"server_protocol_version", str(self._client_protocol_version).encode()) in self.parameter_statuses
+            and (b"server_protocol_version", str(self._client_protocol_version).encode()) not in self.parameter_statuses
         ):
             _logger.debug("Server_protocol_version not received from server")
             self._client_protocol_version = ClientProtocolVersion.BASE_SERVER
@@ -1491,52 +1436,6 @@ class Connection:
             self._send_message(PASSWORD, pwd + NULL_BYTE)
             self._flush()
 
-        elif auth_code == 10:
-            # AuthenticationSASL
-            _logger.debug("BE requested SASL authentication")
-            mechanisms: typing.List[str] = [m.decode("ascii") for m in data[4:-1].split(NULL_BYTE)]
-
-            self.auth: ScramClient = ScramClient(mechanisms, self.user.decode("utf8"), self.password.decode("utf8"))
-
-            init: bytes = self.auth.get_client_first().encode("utf8")
-
-            # SASLInitialResponse
-            _logger.debug("Sending SASLInitialResponse to BE")
-            self._write(create_message(PASSWORD, b"SCRAM-SHA-256" + NULL_BYTE + i_pack(len(init)) + init))
-            self._flush()
-
-        elif auth_code == 11:
-            # AuthenticationSASLContinue
-            _logger.debug("BE requested SASLContinue authentication")
-            self.auth.set_server_first(data[4:].decode("utf8"))
-
-            # SASLResponse
-            _logger.debug("Sending SASLResponse to BE")
-            msg: bytes = self.auth.get_client_final().encode("utf8")
-            self._write(create_message(PASSWORD, msg))
-            self._flush()
-
-        elif auth_code == 12:
-            # AuthenticationSASLFinal
-            _logger.debug("BE requested SASLFinal authentication")
-            self.auth.set_server_final(data[4:].decode("utf8"))
-        elif auth_code == 14:
-            # Redshift Native IDP Integration
-            _logger.debug("BE requested Redshift Native IDP or IdC authentication")
-            nativeidp_or_idcpez_token: str = typing.cast(str, self.web_identity_token)
-
-            if not nativeidp_or_idcpez_token:
-                raise ConnectionAbortedError(
-                    "The server requested Native IdP or IdC token-based authentication, but no token was provided."
-                )
-
-            _logger.debug("Sending IdP or IdC/PEZ token to BE")
-
-            token: bytes = nativeidp_or_idcpez_token.encode(encoding="utf-8")
-            self._write(create_message(b"i", token))
-            # self._write(NULL_BYTE)
-            self._flush()
-
         elif auth_code == 13:  # AUTH_REQ_DIGEST
             _logger.debug("BE requested AUTH_REQ_DIGEST authentication")
 
@@ -1557,8 +1456,8 @@ class Connection:
             server_nonce: bytes = data[offset : offset + server_nonce_len]
             offset += server_nonce_len
 
-            ms_since_epoch: int = int((Datetime.utcnow() - Datetime.utcfromtimestamp(0)).total_seconds() * 1000.0)
-            client_nonce: bytes = str(ms_since_epoch).encode("utf-8")
+            ms_since_epoch = int((datetime.now(timezone.utc) - datetime.fromtimestamp(0, tz=timezone.utc)).total_seconds() * 1000)
+            client_nonce = str(ms_since_epoch).encode("utf-8")
 
             _logger.debug("handle_AUTHENTICATION_REQUEST: AUTH_REQ_DIGEST")
             _logger.debug("Algo: %s", algo)
@@ -1577,7 +1476,7 @@ class Connection:
 
             from redshift_connector.utils.extensible_digest import ExtensibleDigest
 
-            digest: bytes = ExtensibleDigest.encode(
+            digest = ExtensibleDigest.encode(
                 client_nonce=client_nonce,
                 password=typing.cast(bytes, self.password),
                 salt=salt,
@@ -1633,7 +1532,7 @@ class Connection:
         _logger.debug("BackendKeyData received from BE")
         self._backend_key_data = data
 
-    def inspect_datetime(self: "Connection", value: Datetime):
+    def inspect_datetime(self: "Connection", value: datetime):
         if value.tzinfo is None:
             return self.py_types[RedshiftOID.TIMESTAMP]  # timestamp
         else:
@@ -1659,7 +1558,7 @@ class Connection:
                 try:
                     # 2) if no match was found in 1) check if we have a match in inspect_funcs.
                     # note that inspect_funcs inspect the data value to determine the type.
-                    # e.g. if the datatype is a Datetime and has a timezone, we want to map it
+                    # e.g. if the datatype is a datetime and has a timezone, we want to map it
                     # to TIMETSTAMPTZ rather than TIMESTAMP.
                     params.append(self.inspect_funcs[typ](value))
                 except KeyError as e:
@@ -1698,9 +1597,9 @@ class Connection:
                         # example of this edge case can be seen in
                         # https://github.com/aws/amazon-redshift-python-driver/issues/206
                         # where a pandas Timestamp is misclassified as Redshift DATE in 3).
-                        if isinstance(value, Datetime) and Datetime in self.inspect_funcs:
+                        if isinstance(value, datetime) and datetime in self.inspect_funcs:
                             try:
-                                v_func = typing.cast(typing.Callable, self.inspect_funcs[Datetime])
+                                v_func = typing.cast(typing.Callable, self.inspect_funcs[datetime])
                                 param = v_func(value)
                             except TypeError:
                                 pass

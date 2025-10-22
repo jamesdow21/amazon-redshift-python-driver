@@ -1,7 +1,5 @@
 import logging
-import typing
 
-from redshift_connector import plugin
 from redshift_connector.config import (
     DEFAULT_PROTOCOL_VERSION,
     ClientProtocolVersion,
@@ -23,7 +21,6 @@ from redshift_connector.error import (
     ProgrammingError,
     Warning,
 )
-from redshift_connector.iam_helper import IamHelper
 from redshift_connector.objects import (
     Binary,
     Date,
@@ -54,24 +51,8 @@ globals().update(RedshiftOID.__members__)
 from .version import __version__
 
 logging.getLogger(__name__).addHandler(logging.NullHandler())
-_logger: logging.Logger = logging.getLogger(__name__)
+_logger = logging.getLogger(__name__)
 
-IDC_PLUGINS_LIST = (
-    "redshift_connector.plugin.BrowserIdcAuthPlugin",
-    "BrowserIdcAuthPlugin",
-    "redshift_connector.plugin.IdpTokenAuthPlugin",
-    "IdpTokenAuthPlugin",
-)
-IDC_OR_NATIVE_IDP_PLUGINS_LIST = (
-    "redshift_connector.plugin.BrowserAzureOAuth2CredentialsProvider",
-    "BrowserAzureOAuth2CredentialsProvider",
-    "redshift_connector.plugin.BasicJwtCredentialsProvider",
-    "BasicJwtCredentialsProvider",
-    "redshift_connector.plugin.BrowserIdcAuthPlugin",
-    "BrowserIdcAuthPlugin",
-    "redshift_connector.plugin.IdpTokenAuthPlugin",
-    "IdpTokenAuthPlugin",
-)
 
 # Copyright (c) 2007-2009, Mathieu Fenniak
 # Copyright (c) The Contributors
@@ -117,71 +98,38 @@ def validate_keepalive_values(idle, interval, count):
             raise ValueError("tcp_keepalive_count must be positive")
 
 def connect(
-    user: typing.Optional[str] = None,
-    database: typing.Optional[str] = None,
-    password: typing.Optional[str] = None,
-    port: typing.Optional[int] = None,
-    host: typing.Optional[str] = None,
-    source_address: typing.Optional[str] = None,
-    unix_sock: typing.Optional[str] = None,
-    ssl: typing.Optional[bool] = None,
-    sslmode: typing.Optional[str] = None,
-    timeout: typing.Optional[int] = None,
-    max_prepared_statements: typing.Optional[int] = None,
-    tcp_keepalive: typing.Optional[bool] = None,
-    tcp_keepalive_idle: typing.Optional[int] = None,
-    tcp_keepalive_interval: typing.Optional[int] = None,
-    tcp_keepalive_count: typing.Optional[int] = None,
-    application_name: typing.Optional[str] = None,
-    replication: typing.Optional[str] = None,
-    idp_host: typing.Optional[str] = None,
-    db_user: typing.Optional[str] = None,
-    app_id: typing.Optional[str] = None,
-    app_name: typing.Optional[str] = None,
-    preferred_role: typing.Optional[str] = None,
-    principal_arn: typing.Optional[str] = None,
-    access_key_id: typing.Optional[str] = None,
-    secret_access_key: typing.Optional[str] = None,
-    session_token: typing.Optional[str] = None,
-    profile: typing.Optional[str] = None,
-    credentials_provider: typing.Optional[str] = None,
-    region: typing.Optional[str] = None,
-    cluster_identifier: typing.Optional[str] = None,
-    iam: typing.Optional[bool] = None,
-    client_id: typing.Optional[str] = None,
-    idp_tenant: typing.Optional[str] = None,
-    client_secret: typing.Optional[str] = None,
-    partner_sp_id: typing.Optional[str] = None,
-    idp_response_timeout: typing.Optional[int] = None,
-    listen_port: typing.Optional[int] = None,
-    login_to_rp: typing.Optional[str] = None,
-    login_url: typing.Optional[str] = None,
-    auto_create: typing.Optional[bool] = None,
-    db_groups: typing.Optional[typing.List[str]] = None,
-    force_lowercase: typing.Optional[bool] = None,
-    allow_db_user_override: typing.Optional[bool] = None,
-    client_protocol_version: typing.Optional[int] = None,
-    database_metadata_current_db_only: typing.Optional[bool] = None,
-    ssl_insecure: typing.Optional[bool] = None,
-    web_identity_token: typing.Optional[str] = None,
-    role_session_name: typing.Optional[str] = None,
-    role_arn: typing.Optional[str] = None,
-    iam_disable_cache: typing.Optional[bool] = None,
-    auth_profile: typing.Optional[str] = None,
-    endpoint_url: typing.Optional[str] = None,
-    provider_name: typing.Optional[str] = None,
-    scope: typing.Optional[str] = None,
-    numeric_to_float: typing.Optional[bool] = False,
-    is_serverless: typing.Optional[bool] = False,
-    serverless_acct_id: typing.Optional[str] = None,
-    serverless_work_group: typing.Optional[str] = None,
-    group_federation: typing.Optional[bool] = None,
-    identity_namespace: typing.Optional[str] = None,
-    idc_client_display_name: typing.Optional[str] = None,
-    idc_region: typing.Optional[str] = None,
-    issuer_url: typing.Optional[str] = None,
-    token: typing.Optional[str] = None,
-    token_type: typing.Optional[str] = None,
+    user: str | None = None,
+    database: str | None = None,
+    password: str | None = None,
+    port: int | None = None,
+    host: str | None = None,
+    source_address: str | None = None,
+    unix_sock: str | None = None,
+    ssl: bool | None = None,
+    sslmode: str | None = None,
+    timeout: int | None = None,
+    max_prepared_statements: int | None = None,
+    tcp_keepalive: bool | None = None,
+    tcp_keepalive_idle: int | None = None,
+    tcp_keepalive_interval: int | None = None,
+    tcp_keepalive_count: int | None = None,
+    application_name: str | None = None,
+    replication: str | None = None,
+    db_user: str | None = None,
+    preferred_role: str | None = None,
+    region: str | None = None,
+    cluster_identifier: str | None = None,
+    auto_create: bool | None = None,
+    db_groups: list[str] | None = None,
+    force_lowercase: bool | None = None,
+    allow_db_user_override: bool | None = None,
+    client_protocol_version: int | None = None,
+    database_metadata_current_db_only: bool | None = None,
+    endpoint_url: str | None = None,
+    numeric_to_float: bool | None = False,
+    is_serverless: bool | None = False,
+    serverless_acct_id: str | None = None,
+    serverless_work_group: str | None = None,
 ) -> Connection:
     """
     Establishes a :class:`Connection` to an Amazon Redshift cluster. This function validates user input, optionally authenticates using an identity provider plugin, then constructs a :class:`Connection` object.
@@ -198,7 +146,7 @@ def connect(
         The hostname of the Amazon Redshift cluster.
     port : Optional[int]
         The port number of the Amazon Redshift cluster. Default value is 5439.
-    source_address : typing.Optional[str]
+    source_address : str | None
     unix_sock : Optional[str]
     ssl : Optional[bool]
         Is SSL enabled. Default value is ``True``. SSL must be enabled when authenticating using IAM.
@@ -307,91 +255,46 @@ def connect(
     -------
     A Connection object associated with the specified Amazon Redshift cluster: :class:`Connection`
     """
-    info: RedshiftProperty = RedshiftProperty()
-    info.put("access_key_id", access_key_id)
+    info = RedshiftProperty()
     info.put("allow_db_user_override", allow_db_user_override)
-    info.put("app_id", app_id)
-    info.put("app_name", app_name)
     info.put("application_name", application_name)
-    info.put("auth_profile", auth_profile)
     info.put("auto_create", auto_create)
-    info.put("client_id", client_id)
     info.put("client_protocol_version", client_protocol_version)
-    info.put("client_secret", client_secret)
     info.put("cluster_identifier", cluster_identifier)
-    info.put("credentials_provider", credentials_provider)
     info.put("database_metadata_current_db_only", database_metadata_current_db_only)
     info.put("db_groups", db_groups)
     info.put("db_name", database)
     info.put("db_user", db_user)
     info.put("endpoint_url", endpoint_url)
     info.put("force_lowercase", force_lowercase)
-    info.put("group_federation", group_federation)
     info.put("host", host)
-    info.put("iam", iam)
-    info.put("iam_disable_cache", iam_disable_cache)
-    info.put("idc_client_display_name", idc_client_display_name)
-    info.put("idc_region", idc_region)
-    info.put("identity_namespace", identity_namespace)
-    info.put("idp_host", idp_host)
-    info.put("idp_response_timeout", idp_response_timeout)
-    info.put("idp_tenant", idp_tenant)
-    info.put("issuer_url", issuer_url)
     info.put("is_serverless", is_serverless)
-    info.put("listen_port", listen_port)
-    info.put("login_url", login_url)
-    info.put("login_to_rp", login_to_rp)
     info.put("max_prepared_statements", max_prepared_statements)
     info.put("numeric_to_float", numeric_to_float)
-    info.put("partner_sp_id", partner_sp_id)
     info.put("password", password)
     info.put("port", port)
     info.put("preferred_role", preferred_role)
-    info.put("principal", principal_arn)
-    info.put("profile", profile)
-    info.put("provider_name", provider_name)
     info.put("region", region)
     info.put("replication", replication)
-    info.put("role_arn", role_arn)
-    info.put("role_session_name", role_session_name)
-    info.put("scope", scope)
-    info.put("secret_access_key", secret_access_key)
     info.put("serverless_acct_id", serverless_acct_id)
     info.put("serverless_work_group", serverless_work_group)
-    info.put("session_token", session_token)
     info.put("source_address", source_address)
     info.put("ssl", ssl)
-    info.put("ssl_insecure", ssl_insecure)
     info.put("sslmode", sslmode)
     info.put("tcp_keepalive", tcp_keepalive)
     info.put("tcp_keepalive_idle", tcp_keepalive_idle)
     info.put("tcp_keepalive_interval", tcp_keepalive_interval)
     info.put("tcp_keepalive_count", tcp_keepalive_count)
     info.put("timeout", timeout)
-    info.put("token", token)
-    info.put("token_type", token_type)
     info.put("unix_sock", unix_sock)
     info.put("user_name", user)
-    info.put("web_identity_token", web_identity_token)
-
+    
     _logger.debug(make_divider_block())
     _logger.debug("User provided connection arguments")
     _logger.debug(make_divider_block())
     _logger.debug(mask_secure_info_in_props(info).__str__())
     _logger.debug(make_divider_block())
 
-    _logger.debug("plugin = {} and iam={}".format(info.credentials_provider, info.iam))
-    if (info.credentials_provider in IDC_PLUGINS_LIST) and (info.iam is True):
-        raise InterfaceError("You can not use this authentication plugin with IAM enabled.")
-
-    if info.ssl is False:
-        if info.iam is True:
-            raise InterfaceError("Invalid connection property setting. SSL must be enabled when using IAM")
-        if info.credentials_provider in IDC_OR_NATIVE_IDP_PLUGINS_LIST:
-            raise InterfaceError("Authentication must use an SSL connection.")
-
-    if (info.iam is False) and (info.ssl_insecure is True):
-        raise InterfaceError("Invalid connection property setting. IAM must be enabled when using ssl_insecure")
 
     if info.client_protocol_version not in ClientProtocolVersion.list():
         raise InterfaceError(
@@ -399,15 +302,6 @@ def connect(
                 ClientProtocolVersion.list()
             )
         )
-
-    redshift_native_auth: bool = False
-    if info.iam:
-        if info.credentials_provider == "BasicJwtCredentialsProvider":
-            redshift_native_auth = True
-            _logger.debug("redshift_native_auth enabled")
-
-    if not redshift_native_auth:
-        IamHelper.set_iam_properties(info)
 
     if info.tcp_keepalive:
         try:
@@ -445,13 +339,7 @@ def connect(
         replication=info.replication,
         client_protocol_version=info.client_protocol_version,
         database_metadata_current_db_only=info.database_metadata_current_db_only,
-        credentials_provider=info.credentials_provider,
-        provider_name=info.provider_name,
-        web_identity_token=info.web_identity_token,
         numeric_to_float=info.numeric_to_float,
-        identity_namespace=info.identity_namespace,
-        token_type=info.token_type,
-        idc_client_display_name=info.idc_client_display_name,
     )
 
 
@@ -478,7 +366,7 @@ String property stating the type of parameter marker formatting expected by the 
 
 redshift_oids = [d.name for d in RedshiftOID]
 
-__all__: typing.Any = [
+__all__ = [
     "Warning",
     "DataError",
     "DatabaseError",
